@@ -199,12 +199,23 @@ func HTTPHandler(s *Server, addr, token string, maxFileBytes int64) (http.Handle
 }
 
 func RunHTTP(ctx context.Context, s *Server, a *core.App, addr string, diag io.Writer) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
 	token := os.Getenv(a.Config.MCP.TokenEnv)
+	var tokenPath string
+	if token == "" && !forward.IsLoopback(host) {
+		token, tokenPath, err = a.Config.StoredMCPToken()
+		if err != nil {
+			return fmt.Errorf("load MCP HTTP token: %w", err)
+		}
+		a.Audit.SetToken(token)
+	}
 	handler, err := HTTPHandler(s, addr, token, a.Config.Defaults.MaxFileBytes)
 	if err != nil {
 		return err
 	}
-	host, port, _ := net.SplitHostPort(addr)
 	if strings.EqualFold(host, "localhost") {
 		addr = net.JoinHostPort("127.0.0.1", port)
 	}
@@ -214,6 +225,8 @@ func RunHTTP(ctx context.Context, s *Server, a *core.App, addr string, diag io.W
 	}
 	if token == "" {
 		fmt.Fprintln(diag, "MCP HTTP authentication is disabled on loopback")
+	} else if tokenPath != "" {
+		fmt.Fprintln(diag, "MCP HTTP Bearer token file:", tokenPath)
 	}
 	fmt.Fprintln(diag, "MCP HTTP listening on", ln.Addr())
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute,

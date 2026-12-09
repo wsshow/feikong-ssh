@@ -8,7 +8,15 @@ fkssh mcp --http
 fkssh mcp --http 127.0.0.1:8080
 ```
 
-`--http` 使用 `[mcp].http_addr`。设置 `[mcp].token_env` 指定的环境变量后，客户端必须发送 `Authorization: Bearer <token>`。默认变量为 `FKSSH_MCP_TOKEN`。监听非 loopback 地址时必须配置 token。stdio 的诊断输出走 stderr。
+单独传入 `--http` 时，监听地址由 `[mcp].http_addr` 指定。要允许局域网客户端连接，直接在服务端启动，例如：
+
+```sh
+fkssh mcp --http 192.168.11.133:23456
+```
+
+首次监听非回环地址时，fkssh 自动生成 token 并保存到 `~/.fkssh/mcp.token`，启动日志会显示文件路径。用 `cat ~/.fkssh/mcp.token` 读取它，在客户端选择 Streamable HTTP，地址填 `http://192.168.11.133:23456/`，Bearer Token 填文件中的值。使用自定义请求头的客户端应发送 `Authorization: Bearer <token>`。服务重启会复用这个文件。
+
+若已设置 `[mcp].token_env` 指定的环境变量（默认 `FKSSH_MCP_TOKEN`），所有 HTTP 监听地址都优先使用该值。未设置环境变量时，回环监听默认免认证。stdio 的诊断输出走 stderr。
 
 ## 工具参考
 

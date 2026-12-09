@@ -17,7 +17,7 @@ import (
 type Logger struct {
 	dir   string
 	token string
-	mu    sync.Mutex
+	mu    sync.RWMutex
 }
 
 func New(c *config.Config) *Logger {
@@ -38,7 +38,15 @@ type record struct {
 
 var privateKey = regexp.MustCompile("(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*")
 
+func (l *Logger) SetToken(token string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.token = token
+}
+
 func (l *Logger) Redact(s string) string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	s = privateKey.ReplaceAllString(s, "[redacted]")
 	if l.token != "" {
 		s = strings.ReplaceAll(s, l.token, "[redacted]")

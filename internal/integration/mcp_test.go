@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -251,13 +252,83 @@ func TestJobCrossProcess(t *testing.T) {
 	}
 }
 
+func TestMCPHTTPAutomaticToken(t *testing.T) {
+	e := testEnv(t, "", false)
+	path := filepath.Join(e.a.Config.Dir, "mcp.token")
+	start := func(t *testing.T, addr string) (string, string) {
+		t.Helper()
+		cmd, _ := e.command(t, "mcp", "--http", addr)
+		stderr, err := cmd.StderrPipe()
+		check(t, err)
+		check(t, cmd.Start())
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+		logs := ""
+		scan := bufio.NewScanner(stderr)
+		for scan.Scan() {
+			line := scan.Text()
+			logs += line + "\n"
+			if bound, ok := strings.CutPrefix(line, "MCP HTTP listening on "); ok {
+				_, port, err := net.SplitHostPort(bound)
+				check(t, err)
+				return "http://127.0.0.1:" + port, logs
+			}
+		}
+		t.Fatal("MCP HTTP server did not start", scan.Err())
+		return "", ""
+	}
+	status := func(t *testing.T, url, token string) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, url, strings.NewReader("invalid-json"))
+		check(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		check(t, err)
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	t.Run("loopback", func(t *testing.T) {
+		url, _ := start(t, "127.0.0.1:0")
+		if _, err := os.Stat(path); !os.IsNotExist(err) || status(t, url, "") != http.StatusBadRequest {
+			t.Fatal("unexpected loopback authentication")
+		}
+	})
+	var token string
+	for _, name := range []string{"first start", "restart"} {
+		t.Run(name, func(t *testing.T) {
+			url, logs := start(t, "0.0.0.0:0")
+			data, err := os.ReadFile(path)
+			check(t, err)
+			current := strings.TrimSpace(string(data))
+			if len(current) != 64 || (token != "" && current != token) {
+				t.Fatal("invalid or changed generated token")
+			}
+			token = current
+			if !strings.Contains(logs, path) || strings.Contains(logs, token) {
+				t.Fatal("unexpected token diagnostic")
+			}
+			if status(t, url, "") != http.StatusUnauthorized || status(t, url, token) != http.StatusBadRequest {
+				t.Fatal("generated token authentication failed")
+			}
+		})
+	}
+	t.Run("environment override", func(t *testing.T) {
+		t.Setenv("FKSSH_MCP_TOKEN", "configured-token")
+		url, _ := start(t, "0.0.0.0:0")
+		if status(t, url, token) != http.StatusUnauthorized || status(t, url, "configured-token") != http.StatusBadRequest {
+			t.Fatal("environment token did not take precedence")
+		}
+	})
+}
+
 func TestMCPHTTP(t *testing.T) {
 	e := testEnv(t, "", false)
-	cmd, _ := e.command(t, "mcp", "--http", "0.0.0.0:0")
-	output, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(output), "Bearer token is required") {
-		t.Fatalf("public HTTP startup incorrectly permitted: %v %s", err, output)
-	}
 	var logs bytes.Buffer
 	s, err := mcpserver.New(e.a, "test", &logs, false)
 	check(t, err)
