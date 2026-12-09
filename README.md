@@ -1,0 +1,105 @@
+# feikong-ssh
+
+`fkssh` 是纯 Go 的 SSH 客户端和 MCP server。CLI、终端界面和 MCP 共用主机配置、跳板、指纹校验、策略与审计。
+
+## 构建
+
+需要 Go 1.26.11 或以上版本。发布产物位于 `dist/`。
+
+```sh
+make build
+make dev
+make test
+make release VERSION=0.1.0
+```
+
+`make build` 生成当前平台的发布版，`make dev` 保留调试符号。 `make release` 生成 Linux、macOS 和 Windows 的 amd64 与 arm64 单二进制。Windows 产物使用 `.exe` 扩展名。Windows 上也可以在 PowerShell 中直接构建。
+
+```powershell
+$env:CGO_ENABLED = "0"
+go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=dev" -o dist/fkssh.exe ./cmd/fkssh
+```
+
+## 配置和认证
+
+运行 `fkssh hosts` 会按需创建带注释的 `~/.fkssh/config.toml`。使用 `--config` 或 `FKSSH_CONFIG` 时，请提供现有文件。fkssh 可以只读合并 OpenSSH 的 `Host`、`HostName`、`User`、`Port`、`IdentityFile`、`Include` 和 `ProxyJump`。TOML 中明确填写的字段优先。
+
+```toml
+[hosts.prod]
+hostname = "prod.example.com"
+user = "deploy"
+identity_file = "~/.ssh/id_ed25519"
+jump = ["bastion"]
+remote_path_prefixes = ["/home/deploy", "/srv/app"]
+
+[hosts.bastion]
+hostname = "bastion.example.com"
+user = "jump"
+identity_file = "~/.ssh/id_ed25519"
+```
+
+命令只接受配置中存在的主机别名。fkssh 从自己的 `known_hosts` 和 OpenSSH 的 `known_hosts` 校验每一跳。首次连接时，可在终端或 TUI 核对并确认未知指纹。认证优先使用配置的密钥和 ssh-agent。CLI 和 TUI 可以在终端请求密码或私钥口令，MCP 使用密钥或 agent。
+
+一旦设置远端路径前缀，SFTP 读写都受此前缀限制。空前缀只允许读取。全局或主机只读模式禁止文件写入、删除、重命名和远程转发。远程删除、远程转发和非 loopback 监听需要分别在 `[policy]` 中启用。下载会保护 OpenSSH 文件、配置的私钥和 fkssh 状态文件。命令过滤检查远端命令的词和命令位置。远端账户权限仍决定远端 shell 和命令实际能访问的资源。
+
+审计写入 `~/.fkssh/logs/audit.log`，后台任务输出和元数据写入 `~/.fkssh/jobs/`。卸载时删除二进制和 `~/.fkssh/` 即可。
+
+## SSH、文件和转发
+
+```sh
+fkssh hosts
+fkssh prod
+fkssh ssh prod
+fkssh exec prod -- uname -a
+fkssh exec prod -- 'printf "one\\ntwo\\n" | wc -l'
+fkssh ls prod:/srv/app
+fkssh cp ./app.conf prod:/srv/app/app.conf
+fkssh cp -r prod:/srv/app/logs ./logs
+fkssh forward local prod 8081 127.0.0.1:8080
+fkssh forward remote prod 9000 127.0.0.1:9000
+fkssh forward dynamic prod 1080
+fkssh forward list
+fkssh tui
+```
+
+`exec` 单个命令参数按 shell 命令串传递，多个参数逐个引用。远端退出码会成为 CLI 退出码。转发监听可用 `host:port` 或单独的端口，单独端口绑定到 `127.0.0.1`。转发随所在进程存活。TUI 中用 `h`、`j`、`f` 切换主机、任务和转发，按 `/` 过滤主机，按 Enter 连接或查看任务输出。
+
+## 后台任务
+
+```sh
+fkssh job start prod -- 'sleep 30; printf "done\\n"'
+fkssh job list
+fkssh job status JOB_ID
+fkssh job output JOB_ID --stdout-offset 0 --stderr-offset 0
+fkssh job cancel JOB_ID
+```
+
+CLI 启动的任务由脱离终端的监督进程持有。MCP 启动的任务由 MCP 进程持有。两者共享任务目录，可互相查询和取消。任务取消请求通过元数据传递。任务持有进程消失后，仍标为 `running` 的任务会在下次查询时更新成 `lost`。
+
+## MCP
+
+在支持 stdio 的 MCP 客户端中配置 `fkssh` 和参数 `["mcp"]`。Streamable HTTP 使用无状态协议传输，连接、会话、后台任务和端口转发由同一个 server 进程持有。
+
+```sh
+fkssh mcp
+fkssh mcp --http
+fkssh mcp --http 127.0.0.1:8080
+```
+
+`--http` 使用 `[mcp].http_addr`。设置 `[mcp].token_env` 指定的环境变量后，客户端必须发送 `Authorization: Bearer <token>`。默认变量为 `FKSSH_MCP_TOKEN`。监听非 loopback 地址时必须配置 token。stdio 的诊断输出走 stderr。
+
+| 功能 | 工具 |
+| --- | --- |
+| 主机和执行 | `ssh_list_hosts`、`ssh_ping`、`ssh_exec` |
+| 后台任务 | `ssh_job_start`、`ssh_job_status`、`ssh_job_output`、`ssh_job_cancel`、`ssh_job_list` |
+| 文件和目录 | `ssh_list_dir`、`ssh_stat`、`ssh_read_file`、`ssh_write_file`、`ssh_upload`、`ssh_download`、`ssh_mkdir`、`ssh_rename`、`ssh_remove` |
+| 交互会话 | `ssh_shell_open`、`ssh_shell_write`、`ssh_shell_read`、`ssh_shell_close` |
+| 端口转发 | `ssh_forward_local`、`ssh_forward_remote`、`ssh_forward_dynamic`、`ssh_forward_list`、`ssh_forward_close` |
+
+MCP 文件工具的 `local_path` 是 server 所在机器的路径，受 `policy.local_path_prefixes` 限制。任务和会话输出按字节使用 offset。会话缓冲丢弃旧数据时，返回 `discarded` 和首个可用的 `first_offset`。工具失败通过结构化结果的 `error_code` 返回，远程命令非零退出通过 `exit_code` 返回。
+
+## 测试
+
+`make test` 使用本地 SSH 和内存 SFTP 测试服务。Unix 终端集成测试使用 PTY，Windows 终端集成测试使用 ConPTY。Windows 测试可在 Windows 主机上使用 `go test ./...` 运行。
+
+[MIT 许可证](LICENSE)

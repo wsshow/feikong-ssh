@@ -1,0 +1,36 @@
+# fkssh reads this configuration and optionally merges ~/.ssh/config.
+[defaults]
+connect_timeout = "15s"
+command_timeout = "60s"
+idle_timeout = "10m"
+max_output_bytes = 1048576
+max_file_bytes = 67108864
+max_jump_hops = 5
+max_shell_sessions = 8
+max_forwards = 8
+shell_buffer_bytes = 1048576
+readonly = false
+
+[openssh]
+read_config = true
+config_path = "~/.ssh/config"
+
+[policy]
+allow_remove = false
+allow_remote_forward = false
+allow_non_loopback_listen = false
+local_path_prefixes = ["~/.fkssh"]
+deny_commands = ["shutdown", "reboot", "halt", "poweroff", "mkfs", "rm -rf /"]
+
+[mcp]
+http_addr = "127.0.0.1:8080"
+token_env = "FKSSH_MCP_TOKEN"
+
+# Add hosts below. Explicit fields take precedence over OpenSSH.
+# [hosts.example]
+# hostname = "example.com"
+# port = 22
+# user = "deploy"
+# identity_file = "~/.ssh/id_ed25519"
+# jump = ["bastion"]
+# remote_path_prefixes = ["/home/deploy"]

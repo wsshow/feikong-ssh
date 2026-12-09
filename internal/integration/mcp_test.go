@@ -1,0 +1,249 @@
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"feikong-ssh/internal/job"
+	"feikong-ssh/internal/mcpserver"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func connect(t *testing.T, ctx context.Context, transport mcp.Transport) *mcp.ClientSession {
+	t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "fkssh-test", Version: "test"}, nil)
+	session, err := client.Connect(ctx, transport, nil)
+	check(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func call(t *testing.T, ctx context.Context, s *mcp.ClientSession, name string, args map[string]any, wantCode string) map[string]any {
+	t.Helper()
+	if args == nil {
+		args = map[string]any{}
+	}
+	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "ssh_" + name, Arguments: args})
+	check(t, err)
+	obj, ok := res.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("%s: expected structured content, got %+v", name, res)
+	}
+	if wantCode != "" {
+		if !res.IsError || obj["error_code"] != wantCode {
+			t.Fatalf("%s: wanted tool error %q, got %+v", name, wantCode, res)
+		}
+	} else if res.IsError {
+		t.Fatalf("%s: tool error: %+v", name, obj)
+	}
+	return obj
+}
+
+func stdio(t *testing.T, e env) (*mcp.ClientSession, context.Context) {
+	t.Helper()
+	cmd, ctx := e.command(t, "mcp")
+	return connect(t, ctx, &mcp.CommandTransport{Command: cmd}), ctx
+}
+
+func TestMCPStdioTools(t *testing.T) {
+	e := testEnv(t, "", false)
+	s, ctx := stdio(t, e)
+	found, err := s.ListTools(ctx, nil)
+	check(t, err)
+	var names []string
+	for _, tool := range found.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	expected := strings.Fields("exec forward_close forward_dynamic forward_list forward_local forward_remote job_cancel job_list job_output job_start job_status list_dir list_hosts mkdir ping read_file remove rename shell_close shell_open shell_read shell_write stat upload download write_file")
+	for i := range expected {
+		expected[i] = "ssh_" + expected[i]
+	}
+	slices.Sort(expected)
+	if !slices.Equal(names, expected) {
+		t.Fatalf("tool registration mismatch: %v", names)
+	}
+	call(t, ctx, s, "list_hosts", nil, "")
+	result := call(t, ctx, s, "ping", map[string]any{"host": "target"}, "")
+	if result["fingerprint"] == "" || result["connected"] != true {
+		t.Fatalf("invalid ping result: %v", result)
+	}
+	result = call(t, ctx, s, "exec", map[string]any{"host": "target", "command": "emit", "cwd": "/allowed"}, "")
+	if result["exit_code"] != json.Number("7") || result["stdout"] != "stdout-text" || result["stderr"] != "stderr-text" {
+		t.Fatalf("unexpected result %v", result)
+	}
+	call(t, ctx, s, "exec", map[string]any{"host": "target", "command": "wait", "timeout": "50ms"}, "timeout")
+	call(t, ctx, s, "exec", map[string]any{"host": "target", "command": "shutdown"}, "policy_denied")
+	call(t, ctx, s, "write_file", map[string]any{"host": "target", "path": "/outside/file", "content": "file-data"}, "path_denied")
+	call(t, ctx, s, "write_file", map[string]any{"host": "read-only", "path": "/allowed/data", "content": "file-data"}, "readonly")
+	call(t, ctx, s, "mkdir", map[string]any{"host": "target", "path": "/allowed/work"}, "")
+	call(t, ctx, s, "write_file", map[string]any{"host": "target", "path": "/allowed/work/data", "content": "file-data"}, "")
+	call(t, ctx, s, "rename", map[string]any{"host": "target", "from": "/allowed/work/data", "to": "/allowed/work/data2"}, "")
+	call(t, ctx, s, "stat", map[string]any{"host": "target", "path": "/allowed/work/data2"}, "")
+	call(t, ctx, s, "list_dir", map[string]any{"host": "target", "path": "/allowed/work"}, "")
+	result = call(t, ctx, s, "read_file", map[string]any{"host": "target", "path": "/allowed/work/data2"}, "")
+	if result["content"] != "file-data" {
+		t.Fatalf("unexpected file result %v", result)
+	}
+	dst := filepath.Join(e.a.Config.Dir, "mcp-download")
+	call(t, ctx, s, "download", map[string]any{"host": "target", "remote_path": "/allowed/work/data2", "local_path": dst}, "")
+	call(t, ctx, s, "upload", map[string]any{"host": "target", "remote_path": "/allowed/work/data3", "local_path": dst}, "")
+	call(t, ctx, s, "remove", map[string]any{"host": "target", "path": "/allowed/work/data3"}, "policy_denied")
+	id := call(t, ctx, s, "shell_open", map[string]any{"host": "target", "cols": 80, "rows": 24}, "")["session_id"]
+	call(t, ctx, s, "shell_write", map[string]any{"session_id": id, "data": "roundtrip"}, "")
+	eventually(t, func() bool {
+		out := call(t, ctx, s, "shell_read", map[string]any{"session_id": id}, "")
+		return strings.Contains(out["data"].(string), "roundtrip")
+	})
+	call(t, ctx, s, "shell_write", map[string]any{"session_id": id, "data": strings.Repeat("Z", 256)}, "")
+	eventually(t, func() bool {
+		out := call(t, ctx, s, "shell_read", map[string]any{"session_id": id}, "")
+		return out["discarded"] == true && len(out["data"].(string)) == 128
+	})
+	call(t, ctx, s, "shell_close", map[string]any{"session_id": id}, "")
+	f := call(t, ctx, s, "forward_local", map[string]any{"host": "target", "listen": "0", "target": echoTarget(t)}, "")
+	exchange(t, dialTest(t, f["listen"].(string)))
+	call(t, ctx, s, "forward_list", nil, "")
+	call(t, ctx, s, "forward_close", map[string]any{"forward_id": f["forward_id"]}, "")
+	f = call(t, ctx, s, "forward_dynamic", map[string]any{"host": "target", "listen": "0"}, "")
+	conn := dialTest(t, f["listen"].(string))
+	socks(t, conn, echoTarget(t))
+	exchange(t, conn)
+	call(t, ctx, s, "forward_close", map[string]any{"forward_id": f["forward_id"]}, "")
+	call(t, ctx, s, "forward_remote", map[string]any{"host": "target", "listen": "0", "target": "127.0.0.1:1"}, "policy_denied")
+	data, err := os.ReadFile(filepath.Join(e.a.Config.Dir, "logs", "audit.log"))
+	check(t, err)
+	for _, code := range []string{"timeout", "policy_denied", "path_denied", "readonly"} {
+		if !strings.Contains(string(data), "\"error_code\":\""+code+"\"") {
+			t.Fatalf("missing %s audit entry", code)
+		}
+	}
+}
+
+func TestJobCrossProcess(t *testing.T) {
+	e := testEnv(t, "", false)
+	s, ctx := stdio(t, e)
+	cli := func(args ...string) string {
+		t.Helper()
+		cmd, _ := e.command(t, append([]string{"job"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("job %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	id := cli("start", "target", "--", "stream")
+	if listed := cli("list"); !strings.Contains(listed, id) {
+		t.Fatalf("CLI jobs missing detached job %s: %s", id, listed)
+	}
+	var meta job.Meta
+	check(t, json.Unmarshal([]byte(cli("status", id)), &meta))
+	if meta.State != job.Running || meta.PID == 0 || meta.PID == os.Getpid() {
+		t.Fatalf("expected detached running supervisor: %+v", meta)
+	}
+	eventually(t, func() bool {
+		return strings.Contains(cli("output", id, "--stdout-offset", "2", "--stderr-offset", "4"), "cdef")
+	})
+	out := call(t, ctx, s, "job_output", map[string]any{"job_id": id, "stdout_offset": 2, "stderr_offset": 4, "limit": 2}, "")
+	if out["stdout"] != "cd" || out["stderr"] != "56" || out["stdout_offset"] != json.Number("4") || out["stderr_offset"] != json.Number("6") {
+		t.Fatalf("incorrect job deltas: %v", out)
+	}
+	call(t, ctx, s, "job_list", nil, "")
+	call(t, ctx, s, "job_cancel", map[string]any{"job_id": id}, "")
+	eventually(t, func() bool {
+		j := call(t, ctx, s, "job_status", map[string]any{"job_id": id}, "")
+		return j["state"] == "cancelled"
+	})
+
+	mcpJob := call(t, ctx, s, "job_start", map[string]any{"host": "target", "command": "stream"}, "")["job_id"].(string)
+	if listed := cli("list"); !strings.Contains(listed, mcpJob) {
+		t.Fatalf("CLI list missing MCP job %s", mcpJob)
+	}
+	cli("cancel", mcpJob)
+	eventually(t, func() bool {
+		j := call(t, ctx, s, "job_status", map[string]any{"job_id": mcpJob}, "")
+		return j["state"] == "cancelled" && j["cancel_requested"] == true
+	})
+
+	exited, err := e.a.Jobs.Create("target", "emit", "")
+	check(t, err)
+	cmd, _ := e.command(t, "version")
+	_, err = cmd.Output()
+	check(t, err)
+	exited.PID = cmd.ProcessState.Pid()
+	data, err := json.Marshal(exited)
+	check(t, err)
+	check(t, os.WriteFile(filepath.Join(e.a.Config.Dir, "jobs", exited.ID, "meta.json"), data, 0600))
+	check(t, json.Unmarshal([]byte(cli("status", exited.ID)), &meta))
+	if meta.State != job.Lost {
+		t.Fatalf("expected lost job, got %+v", meta)
+	}
+
+	done := cli("start", "target", "--", "emit")
+	eventually(t, func() bool {
+		check(t, json.Unmarshal([]byte(cli("status", done)), &meta))
+		return meta.State == job.Failed
+	})
+	if meta.ExitCode == nil || *meta.ExitCode != 7 {
+		t.Fatalf("job exit code not persisted: %+v", meta)
+	}
+}
+
+func TestMCPHTTP(t *testing.T) {
+	e := testEnv(t, "", false)
+	cmd, _ := e.command(t, "mcp", "--http", "0.0.0.0:0")
+	output, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "Bearer token is required") {
+		t.Fatalf("public HTTP startup incorrectly permitted: %v %s", err, output)
+	}
+	s := mcpserver.New(e.a, "test")
+	handler, err := mcpserver.HTTPHandler(s, "0.0.0.0:0", "http-test-token", e.a.Config.Defaults.MaxFileBytes)
+	check(t, err)
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	resp, err := server.Client().Get(server.URL)
+	check(t, err)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != "Bearer" {
+		t.Fatalf("unexpected missing token response: %s", resp.Status)
+	}
+	var usedProtocol atomic.Bool
+	client := &http.Client{
+		Transport: httpRoundTrip(func(r *http.Request) (*http.Response, error) {
+			r = r.Clone(r.Context())
+			r.Header.Set("Authorization", "Bearer http-test-token")
+			resp, err := server.Client().Transport.RoundTrip(r)
+			if err == nil && r.Header.Get("Mcp-Protocol-Version") == "2026-07-28" &&
+				resp.Header.Get("Mcp-Session-Id") == "" {
+				usedProtocol.Store(true)
+			}
+			return resp, err
+		}),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	session := connect(t, ctx, &mcp.StreamableClientTransport{Endpoint: server.URL, HTTPClient: client, DisableStandaloneSSE: true})
+	defer session.Close()
+	res, err := session.ListTools(ctx, nil)
+	check(t, err)
+	if len(res.Tools) != 26 {
+		t.Fatalf("HTTP MCP exposes %d tools", len(res.Tools))
+	}
+	call(t, ctx, session, "exec", map[string]any{"host": "target", "command": "emit"}, "")
+	if !usedProtocol.Load() {
+		t.Fatal("client did not negotiate sessionless MCP 2026-07-28")
+	}
+}
+
+type httpRoundTrip func(*http.Request) (*http.Response, error)
+
+func (h httpRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return h(r) }

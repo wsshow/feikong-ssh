@@ -1,0 +1,6 @@
+/dist/
+/fkssh
+/fkssh.exe
+*.test
+*.test.exe
+.DS_Store
