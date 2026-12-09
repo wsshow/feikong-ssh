@@ -2,6 +2,26 @@
 
 `fkssh` 是纯 Go 的 SSH 客户端和 MCP server。CLI、终端界面和 MCP 共用主机配置、跳板、指纹校验、策略与审计。
 
+## 一键安装
+
+安装脚本从 GitHub Releases 下载最新稳定版，支持 Linux、macOS 和 Windows 的 amd64 与 arm64。首次使用需要仓库已发布稳定版。
+
+**Linux / macOS**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wsshow/feikong-ssh/main/install.sh | sh
+```
+
+**Windows PowerShell**
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/wsshow/feikong-ssh/main/install.ps1')))
+```
+
+默认安装到当前用户主目录的 `.fkccs/bin`，无需管理员权限。脚本校验 SHA-256，显示已安装的版本和路径，并按需给出当前终端的 `PATH` 命令。长期使用时可将安装目录加入用户的 `PATH`。运行 `fkssh hosts` 即可开始使用。
+
+再次运行同一条命令即可升级，并保留 `~/.fkssh/` 中的配置和凭据。要安装指定版本或更换目录，在安装前设置环境变量 `FKSSH_VERSION`（例如 `v1.2.3`）或 `FKSSH_INSTALL_DIR`（绝对路径）。
+
 ## 构建
 
 需要 Go 1.26.11 或以上版本。发布产物位于 `dist/`。
@@ -19,6 +39,8 @@ make release VERSION=0.1.0
 $env:CGO_ENABLED = "0"
 go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=dev" -o dist/fkssh.exe ./cmd/fkssh
 ```
+
+维护者推送形如 `v1.2.3` 的标签后，GitHub Actions 会运行测试，构建六个平台产物，并将它们和 `SHA256SUMS` 一起发布到 GitHub Releases。`v1.2.3-rc.1` 等预发布标签会标记为 Pre-release，可通过 `FKSSH_VERSION` 显式安装。
 
 ## 配置和认证
 
