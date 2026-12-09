@@ -14,7 +14,7 @@
 
 ## 一键安装
 
-以下命令安装最新稳定版，支持 Linux、macOS 和 Windows 的 amd64、arm64 架构。首个稳定版发布前，请先[从源码构建](docs/installation.md#从源码构建)。
+以下命令安装最新稳定版，支持 Linux、macOS 和 Windows 的 amd64、arm64 架构。也可以从[版本下载](https://github.com/wsshow/feikong-ssh/releases/latest)获取对应平台的 ZIP 压缩包。
 
 **Linux / macOS**
 

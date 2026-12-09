@@ -34,6 +34,7 @@ install_fkssh() {
     case "$dir" in /*) ;; *) fail "安装目录必须是绝对路径。" ;; esac
     [ ! -d "$dir/fkssh" ] || fail "$dir/fkssh 已被目录占用。"
     command -v curl >/dev/null || fail "需要 curl 来下载发布文件。"
+    command -v unzip >/dev/null || fail "需要 unzip 来解压安装包。"
     if command -v sha256sum >/dev/null; then hash=sha256sum
     elif command -v shasum >/dev/null; then hash=shasum
     else fail "需要 sha256sum 或 shasum 来校验下载文件。"; fi
@@ -42,18 +43,22 @@ install_fkssh() {
     tmp=$(mktemp -d "$dir/.fkssh.XXXXXXXX") || fail "安装目录不可写：$dir"
     trap 'rm -rf "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
-    asset=fkssh-$os-$arch
+    asset=fkssh-$os-$arch.zip
+    payload="$tmp/$asset"
     step 1 "下载 $asset  ($version)"
     download SHA256SUMS "$tmp/SHA256SUMS"
-    download "$asset" "$tmp/fkssh"
+    expected=$(awk -v name="$asset" '$2 == name {print $1}' "$tmp/SHA256SUMS")
+    [ -n "$expected" ] || fail "校验清单中缺少 $asset。"
+    download "$asset" "$payload"
 
     step 2 "校验 SHA-256 和程序版本"
-    expected=$(awk -v name="$asset" '$2 == name {print $1}' "$tmp/SHA256SUMS")
-    if [ "$hash" = sha256sum ]; then digest=$(sha256sum < "$tmp/fkssh")
-    else digest=$(shasum -a 256 < "$tmp/fkssh"); fi
+    if [ "$hash" = sha256sum ]; then digest=$(sha256sum < "$payload")
+    else digest=$(shasum -a 256 < "$payload"); fi
     [ "$expected" = "${digest%% *}" ] || fail "$asset 的 SHA-256 校验失败。"
+    unzip -p "$payload" fkssh > "$tmp/fkssh" || fail "$asset 解压失败。"
     chmod 755 "$tmp/fkssh"
     actual=$("$tmp/fkssh" version) || fail "下载的程序无法在本机运行。"
+    [ -n "$actual" ] || fail "无法读取下载的程序版本。"
     [ "$version" = latest ] || [ "$actual" = "$version" ] || fail "程序版本与 $version 不符。"
 
     step 3 "安装到 $dir/fkssh"

@@ -35,9 +35,10 @@ jobs:
         run: |
           make test
           make -j2 release VERSION="$TAG"
-          cd dist
-          ./fkssh-linux-amd64 version | grep -Fx -- "$TAG"
-          sha256sum fkssh-* > SHA256SUMS
+          cd dist/release
+          sha256sum --check SHA256SUMS
+          unzip -q fkssh-linux-amd64.zip -d "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/smoke/fkssh" version | grep -Fx -- "$TAG"
       - name: Publish verified assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,5 +51,5 @@ jobs:
             echo "Release $TAG has already been published."
             exit 0
           fi
-          gh release upload "$TAG" dist/fkssh-* dist/SHA256SUMS --clobber
+          gh release upload "$TAG" dist/release/*.zip dist/release/SHA256SUMS --clobber
           gh release edit "$TAG" --draft=false

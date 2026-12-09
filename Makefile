@@ -13,6 +13,7 @@ dev:
 	CGO_ENABLED=0 go build $(DEV_FLAGS) -o $(BINARY) ./cmd/fkssh
 
 release: $(PLATFORMS)
+	python3 scripts/package-release.py $(PLATFORMS)
 
 $(PLATFORMS):
 	CGO_ENABLED=0 GOOS=$(word 1,$(subst -, ,$@)) GOARCH=$(word 2,$(subst -, ,$@)) go build $(RELEASE_FLAGS) -o dist/fkssh-$@$(if $(filter windows-%,$@),.exe) ./cmd/fkssh

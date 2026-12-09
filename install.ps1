@@ -37,14 +37,15 @@
     $tmp = Join-Path $dir ([IO.Path]::GetRandomFileName())
     [void][IO.Directory]::CreateDirectory($tmp)
     try {
-        $asset = "fkssh-windows-$arch.exe"
+        $asset = "fkssh-windows-$arch.zip"
         $exe = Join-Path $tmp 'fkssh.exe'
         $sums = Join-Path $tmp 'SHA256SUMS'
+        $payload = Join-Path $tmp $asset
         Show-Status "[1/3] 下载 $asset  ($version)"
         try {
             $ProgressPreference = 'SilentlyContinue'
             Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS" -OutFile $sums
-            Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile $exe
+            Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile $payload
         } catch {
             throw "下载失败，请确认 GitHub 上已有对应 Release 并检查网络。 $($_.Exception.Message)"
         }
@@ -53,8 +54,17 @@
         $pattern = '^([0-9a-fA-F]{64})\s+' + [regex]::Escape($asset) + '$'
         $entries = @(Select-String -LiteralPath $sums -Pattern $pattern)
         if ($entries.Count -ne 1 -or
-            (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $entries[0].Matches[0].Groups[1].Value) {
+            (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash -ne $entries[0].Matches[0].Groups[1].Value) {
             throw "$asset 的 SHA-256 校验失败。"
+        }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [IO.Compression.ZipFile]::OpenRead($payload)
+        try {
+            $entry = $zip.GetEntry('fkssh.exe')
+            if (-not $entry) { throw "$asset 中缺少 fkssh.exe。" }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $exe)
+        } finally {
+            $zip.Dispose()
         }
         $actual = & $exe version
         if ($LASTEXITCODE -ne 0 -or -not $actual -or ($version -ne 'latest' -and $actual -cne $version)) {
