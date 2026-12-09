@@ -238,7 +238,7 @@ func TestTUIManageHosts(t *testing.T) {
 }
 
 func TestRememberPasswordForMCP(t *testing.T) {
-	e := testEnv(t, "", false)
+	e := testEnv(t, "[policy]\nlocal_path_prefixes = [\"~/.fkssh\"]", false)
 	var password atomic.Value
 	password.Store("fixture-first-password")
 	f := newFixtureWithAuth(t, &ssh.ServerConfig{PasswordCallback: func(c ssh.ConnMetadata, value []byte) (*ssh.Permissions, error) {
@@ -304,7 +304,7 @@ func TestRememberPasswordForMCP(t *testing.T) {
 	login("password-host", "", "y")
 	call(t, ctx, s, "ping", host, "")
 
-	// The default file-transfer prefix includes .fkssh itself.
+	// Credentials stay protected even when the allowlist includes .fkssh itself.
 	dir := filepath.Join(e.a.Config.Dir, "credentials")
 	call(t, ctx, s, "write_file", map[string]any{"host": "target", "path": "/allowed/file", "content": "test"}, "")
 	entries, err := os.ReadDir(dir)

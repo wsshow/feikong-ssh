@@ -24,6 +24,32 @@ func PrivateDir(dir string) error {
 	return nil
 }
 
+// TransferDirs prepares the configured MCP transfer roots and resolves them
+// before a caller checks a server-local path against the allowlist.
+func (c *Config) TransferDirs() ([]string, error) {
+	var roots []string
+	for _, prefix := range c.Policy.LocalPathPrefixes {
+		dir := filepath.Clean(c.Expand(prefix))
+		var err error
+		if dir == filepath.Join(c.Dir, "files") {
+			if err = PrivateDir(c.Dir); err == nil {
+				err = PrivateDir(dir)
+			}
+		} else {
+			err = os.MkdirAll(dir, 0700)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("prepare MCP transfer directory %q: %w", dir, err)
+		}
+		root, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return nil, err
+		}
+		roots = append(roots, root)
+	}
+	return roots, nil
+}
+
 func AtomicWrite(filename string, data []byte) error {
 	return atomicWrite(filename, data, 0600)
 }

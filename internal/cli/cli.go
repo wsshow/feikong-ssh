@@ -394,7 +394,10 @@ func (c *client) mcpCommand() *cobra.Command {
 	var address string
 	cmd := &cobra.Command{Use: "mcp [--http [address]]", Short: "Serve the SSH tools over MCP", Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s := mcpserver.New(c.app, c.version)
+			s, err := mcpserver.New(c.app, c.version)
+			if err != nil {
+				return err
+			}
 			if !cmd.Flags().Changed("http") {
 				if len(args) != 0 {
 					return fmt.Errorf("unexpected MCP argument %q", args[0])

@@ -19,7 +19,7 @@ config_path = "~/.ssh/config"
 allow_remove = false
 allow_remote_forward = false
 allow_non_loopback_listen = false
-local_path_prefixes = ["~/.fkssh"]
+local_path_prefixes = ["~/.fkssh/files"]
 deny_commands = ["shutdown", "reboot", "halt", "poweroff", "mkfs", "rm -rf /"]
 
 [mcp]

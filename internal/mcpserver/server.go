@@ -103,13 +103,16 @@ func redactOutput(a *core.App, value any) any {
 	return redact(obj)
 }
 
-func New(a *core.App, version string) *mcp.Server {
+func New(a *core.App, version string) (*mcp.Server, error) {
+	if _, err := a.Config.TransferDirs(); err != nil {
+		return nil, err
+	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "fkssh", Version: version}, nil)
 	addHostTools(s, a)
 	addJobTools(s, a)
 	addFileTools(s, a)
 	addSessionTools(s, a)
-	return s
+	return s, nil
 }
 
 func RunStdio(ctx context.Context, s *mcp.Server, maxFileBytes int64) error {

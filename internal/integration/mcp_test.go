@@ -94,7 +94,7 @@ func TestMCPStdioTools(t *testing.T) {
 	if result["content"] != "file-data" {
 		t.Fatalf("unexpected file result %v", result)
 	}
-	dst := filepath.Join(e.a.Config.Dir, "mcp-download")
+	dst := filepath.Join(e.a.Config.Dir, "files", "mcp-download")
 	call(t, ctx, s, "download", map[string]any{"host": "target", "remote_path": "/allowed/work/data2", "local_path": dst}, "")
 	call(t, ctx, s, "upload", map[string]any{"host": "target", "remote_path": "/allowed/work/data3", "local_path": dst}, "")
 	call(t, ctx, s, "remove", map[string]any{"host": "target", "path": "/allowed/work/data3"}, "policy_denied")
@@ -126,6 +126,56 @@ func TestMCPStdioTools(t *testing.T) {
 		if !strings.Contains(string(data), "\"error_code\":\""+code+"\"") {
 			t.Fatalf("missing %s audit entry", code)
 		}
+	}
+}
+
+func TestMCPTransferDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		name, options, root string
+	}{
+		{"default", "", "~/.fkssh/files"},
+		{"custom", "[policy]\nlocal_path_prefixes = ['~/exchange/inbox']", "~/exchange/inbox"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := testEnv(t, tc.options, false)
+			root := e.a.Config.Expand(tc.root)
+			if _, err := os.Stat(root); !os.IsNotExist(err) {
+				t.Fatalf("expected an uninitialized transfer directory, got %v", err)
+			}
+			s, ctx := stdio(t, e)
+			st, err := os.Stat(root)
+			check(t, err)
+			if !st.IsDir() {
+				t.Fatal("MCP did not create the transfer directory")
+			}
+			const remote = "/allowed/data"
+			call(t, ctx, s, "write_file", map[string]any{"host": "target", "path": remote, "content": "transfer data"}, "")
+			args := map[string]any{"host": "target", "remote_path": remote, "local_path": tc.root}
+			call(t, ctx, s, "download", args, "")
+			got, err := os.ReadFile(filepath.Join(root, "data"))
+			check(t, err)
+			if string(got) != "transfer data" {
+				t.Fatal("unexpected downloaded content")
+			}
+			args["local_path"] = tc.root + "/data"
+			args["remote_path"] = "/allowed/copy"
+			call(t, ctx, s, "upload", args, "")
+
+			blocked := []string{e.configFile, filepath.Join(root+"-other", "data")}
+			if tc.name == "custom" {
+				blocked = append(blocked, filepath.Join(e.a.Config.Dir, "files", "data"))
+			}
+			link := filepath.Join(root, "outside")
+			if err := os.Symlink(e.a.Config.Dir, link); err == nil {
+				blocked = append(blocked, filepath.Join(link, filepath.Base(e.configFile)))
+			}
+			for _, name := range blocked {
+				args["local_path"] = name
+				for _, tool := range []string{"upload", "download"} {
+					call(t, ctx, s, tool, args, "path_denied")
+				}
+			}
+		})
 	}
 }
 
@@ -205,7 +255,8 @@ func TestMCPHTTP(t *testing.T) {
 	if err == nil || !strings.Contains(string(output), "Bearer token is required") {
 		t.Fatalf("public HTTP startup incorrectly permitted: %v %s", err, output)
 	}
-	s := mcpserver.New(e.a, "test")
+	s, err := mcpserver.New(e.a, "test")
+	check(t, err)
 	handler, err := mcpserver.HTTPHandler(s, "0.0.0.0:0", "http-test-token", e.a.Config.Defaults.MaxFileBytes)
 	check(t, err)
 	server := httptest.NewServer(handler)

@@ -124,7 +124,7 @@ func TestCLIExecAndCopy(t *testing.T) {
 }
 
 func TestSFTPPolicyAndLimits(t *testing.T) {
-	e := testEnv(t, "", false)
+	e := testEnv(t, "[policy]\nlocal_path_prefixes = [\"~/.fkssh\"]", false)
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	s, p := e.a.Files, pool.Prompts{}

@@ -515,11 +515,11 @@ func (s Service) local(location string, restricted, write bool) (local, string, 
 	var base, rel, canonical string
 	var err error
 	if restricted {
-		var prefixes []string
-		for _, prefix := range s.Config.Policy.LocalPathPrefixes {
-			prefixes = append(prefixes, s.Config.Expand(prefix))
+		roots, prepareErr := s.Config.TransferDirs()
+		if prepareErr != nil {
+			return local{}, "", prepareErr
 		}
-		base, rel, err = policy.LocalPath(location, prefixes)
+		base, rel, err = policy.LocalPath(location, roots)
 		canonical = filepath.Join(base, rel)
 	} else {
 		canonical, err = policy.CanonicalLocal(location)

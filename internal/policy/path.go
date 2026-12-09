@@ -51,14 +51,14 @@ func CanonicalLocal(name string) (string, error) {
 	}
 }
 
-func LocalPath(name string, prefixes []string) (root, relative string, err error) {
+// LocalPath checks a requested path against the canonical transfer roots.
+func LocalPath(name string, roots []string) (root, relative string, err error) {
 	resolved, err := CanonicalLocal(name)
 	if err != nil {
 		return "", "", Fail("path_denied", "cannot resolve local path: %v", err)
 	}
-	for _, prefix := range prefixes {
-		base, err := filepath.EvalSymlinks(prefix)
-		if err == nil && LocalContains(base, resolved) {
+	for _, base := range roots {
+		if LocalContains(base, resolved) {
 			rel, err := filepath.Rel(base, resolved)
 			return base, rel, err
 		}

@@ -122,7 +122,7 @@ type writeArg struct {
 
 type transferArg struct {
 	hostArg
-	LocalPath  string `json:"local_path" jsonschema:"Path on the MCP server machine"`
+	LocalPath  string `json:"local_path" jsonschema:"Local path within a configured transfer directory on the MCP server (default ~/.fkssh/files/)"`
 	RemotePath string `json:"remote_path"`
 }
 
