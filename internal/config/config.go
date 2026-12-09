@@ -92,6 +92,7 @@ type Config struct {
 	MCP struct {
 		HTTPAddr string `toml:"http_addr"`
 		TokenEnv string `toml:"token_env"`
+		Token    string `toml:"token" json:"-"`
 	}
 	Overrides map[string]override `toml:"hosts"`
 	mu        sync.RWMutex

@@ -14,9 +14,9 @@ fkssh mcp --http 127.0.0.1:8080
 fkssh mcp --http 192.168.11.133:23456
 ```
 
-首次监听非回环地址时，fkssh 自动生成 token 并保存到 `~/.fkssh/mcp.token`。在终端启动时，直接复制 `MCP HTTP Bearer token:` 后的值，填入客户端的 Bearer Token 字段。传输方式选 Streamable HTTP，地址填 `http://192.168.11.133:23456/`。stderr 重定向到文件或管道时，启动提示只显示 token 文件的路径。使用自定义请求头的客户端应发送 `Authorization: Bearer <token>`。服务重启会复用这个文件。
+首次监听非回环地址时，如果环境变量和 `[mcp].token` 都为空，fkssh 会生成 token 并写入当前配置文件（默认 `~/.fkssh/config.toml`）。在启动终端复制 `MCP HTTP Bearer token:` 后的值，填入客户端的 Bearer Token 字段。传输方式选 Streamable HTTP，地址填 `http://192.168.11.133:23456/`。服务重启后继续使用同一个 token。stderr 重定向到文件或管道时，启动提示只显示配置文件路径。
 
-若已设置 `[mcp].token_env` 指定的环境变量（默认 `FKSSH_MCP_TOKEN`），所有 HTTP 监听地址都优先使用该值。未设置环境变量时，回环监听默认免认证。stdio 的诊断输出走 stderr。
+若已设置 `[mcp].token_env` 指定的环境变量（默认 `FKSSH_MCP_TOKEN`），服务优先使用其值。使用自定义请求头的客户端应发送 `Authorization: Bearer <token>`。回环监听在环境变量和配置 token 都为空时免认证。stdio 的诊断输出走 stderr。
 
 ## 工具参考
 

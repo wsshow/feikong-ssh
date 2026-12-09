@@ -180,13 +180,17 @@ func (c *Config) editHost(alias string, edit bool, change func(*tomledit.Documen
 // setHostField keeps comments, unknown fields and policies on existing hosts,
 // including hosts defined with dotted keys or inside an inline table.
 func setHostField(doc *tomledit.Document, alias, field string, value parser.Value) error {
-	key := parser.Key{"hosts", alias, field}
+	return setField(doc, parser.Key{"hosts", alias, field}, value)
+}
+
+func setField(doc *tomledit.Document, key parser.Key, value parser.Value) error {
+	parentKey := key[: len(key)-1 : len(key)-1]
 	if found := doc.First(key...); found != nil && found.IsMapping() {
 		found.Value.X = value.X
 		return nil
 	}
-	kv := &parser.KeyValue{Name: parser.Key{field}, Value: value}
-	for n := 2; n >= 1; n-- {
+	kv := &parser.KeyValue{Name: parser.Key{key[len(key)-1]}, Value: value}
+	for n := len(parentKey); n >= 1; n-- {
 		if parent := doc.First(key[:n]...); parent != nil {
 			kv.Name = key[n:]
 			if parent.IsSection() {
@@ -200,17 +204,17 @@ func setHostField(doc *tomledit.Document, alias, field string, value parser.Valu
 			return fmt.Errorf("%s is not a table", key[:n])
 		}
 	}
-	// An implicitly defined host may already use dotted keys in the global section.
+	// An implicitly defined table may already use dotted keys in the global section.
 	var implicit bool
 	doc.Scan(func(k parser.Key, _ *tomledit.Entry) bool {
-		implicit = key[:2].IsPrefixOf(k)
+		implicit = parentKey.IsPrefixOf(k)
 		return !implicit
 	})
 	if implicit {
 		kv.Name = key
 		doc.Global.Items = append(doc.Global.Items, kv)
 	} else {
-		doc.Sections = append(doc.Sections, &tomledit.Section{Heading: &parser.Heading{Name: key[:2]}, Items: []parser.Item{kv}})
+		doc.Sections = append(doc.Sections, &tomledit.Section{Heading: &parser.Heading{Name: parentKey}, Items: []parser.Item{kv}})
 	}
 	return nil
 }
@@ -243,7 +247,39 @@ func (c *Config) DeleteHost(alias string) error {
 func (c *Config) editHosts(change func(*tomledit.Document) error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	filename, err := filepath.EvalSymlinks(c.File)
+	return withLockedConfig(c.File, func(filename string, data []byte) error {
+		if sha256.Sum256(data) != c.digest {
+			return fmt.Errorf("configuration changed on disk; reload it before saving")
+		}
+		doc, err := tomledit.Parse(bytes.NewReader(data))
+		if err != nil {
+			return err
+		}
+		if err = change(doc); err != nil {
+			return err
+		}
+		var out bytes.Buffer
+		if err = tomledit.Format(&out, doc); err != nil {
+			return err
+		}
+		candidate := &Config{File: c.File, Dir: c.Dir, Home: c.Home, hosts: make(map[string]Host)}
+		if _, err = candidate.decode(out.Bytes()); err != nil {
+			return err
+		}
+		info, err := os.Stat(filename)
+		if err != nil {
+			return err
+		}
+		if err = atomicWrite(filename, out.Bytes(), info.Mode().Perm()); err != nil {
+			return err
+		}
+		c.hosts, c.Overrides, c.openSSH, c.digest = candidate.hosts, candidate.Overrides, candidate.openSSH, candidate.digest
+		return nil
+	})
+}
+
+func withLockedConfig(path string, edit func(string, []byte) error) error {
+	filename, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
 	}
@@ -256,31 +292,5 @@ func (c *Config) editHosts(change func(*tomledit.Document) error) error {
 	if err != nil {
 		return err
 	}
-	if sha256.Sum256(data) != c.digest {
-		return fmt.Errorf("configuration changed on disk; reload it before saving")
-	}
-	doc, err := tomledit.Parse(bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	if err = change(doc); err != nil {
-		return err
-	}
-	var out bytes.Buffer
-	if err = tomledit.Format(&out, doc); err != nil {
-		return err
-	}
-	candidate := &Config{File: c.File, Dir: c.Dir, Home: c.Home, hosts: make(map[string]Host)}
-	if _, err = candidate.decode(out.Bytes()); err != nil {
-		return err
-	}
-	info, err := os.Stat(filename)
-	if err != nil {
-		return err
-	}
-	if err = atomicWrite(filename, out.Bytes(), info.Mode().Perm()); err != nil {
-		return err
-	}
-	c.hosts, c.Overrides, c.openSSH, c.digest = candidate.hosts, candidate.Overrides, candidate.openSSH, candidate.digest
-	return nil
+	return edit(filename, data)
 }

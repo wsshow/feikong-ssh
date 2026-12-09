@@ -205,11 +205,14 @@ func RunHTTP(ctx context.Context, s *Server, a *core.App, addr string, diag io.W
 		return err
 	}
 	token := os.Getenv(a.Config.MCP.TokenEnv)
-	var tokenPath string
-	if token == "" && !forward.IsLoopback(host) {
-		token, tokenPath, err = a.Config.StoredMCPToken()
-		if err != nil {
-			return fmt.Errorf("load MCP HTTP token: %w", err)
+	fromConfig := token == "" && (a.Config.MCP.Token != "" || !forward.IsLoopback(host))
+	if fromConfig {
+		token = a.Config.MCP.Token
+		if token == "" {
+			token, err = a.Config.EnsureMCPToken()
+			if err != nil {
+				return fmt.Errorf("save MCP HTTP token: %w", err)
+			}
 		}
 		a.Audit.SetToken(token)
 	}
@@ -226,11 +229,11 @@ func RunHTTP(ctx context.Context, s *Server, a *core.App, addr string, diag io.W
 	}
 	if token == "" {
 		fmt.Fprintln(diag, "MCP HTTP authentication is disabled on loopback")
-	} else if tokenPath != "" {
+	} else if fromConfig {
 		if terminal, ok := diag.(*os.File); ok && term.IsTerminal(int(terminal.Fd())) {
 			fmt.Fprintln(diag, "MCP HTTP Bearer token:", token)
 		} else {
-			fmt.Fprintln(diag, "MCP HTTP Bearer token file:", tokenPath)
+			fmt.Fprintln(diag, "MCP HTTP Bearer token in [mcp].token:", a.Config.File)
 		}
 	}
 	fmt.Fprintln(diag, "MCP HTTP listening on", ln.Addr())

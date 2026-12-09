@@ -21,7 +21,11 @@ type Logger struct {
 }
 
 func New(c *config.Config) *Logger {
-	return &Logger{dir: c.Dir, token: os.Getenv(c.MCP.TokenEnv)}
+	token := os.Getenv(c.MCP.TokenEnv)
+	if token == "" {
+		token = c.MCP.Token
+	}
+	return &Logger{dir: c.Dir, token: token}
 }
 
 type record struct {

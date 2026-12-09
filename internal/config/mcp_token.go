@@ -1,60 +1,63 @@
 package config
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-	"runtime"
-	"strings"
+	"strconv"
 
-	"github.com/gofrs/flock"
+	"github.com/creachadair/tomledit"
+	"github.com/creachadair/tomledit/parser"
+	"github.com/pelletier/go-toml/v2"
 )
 
-// StoredMCPToken loads the per-user HTTP credential, creating it on first use.
-func (c *Config) StoredMCPToken() (token, path string, err error) {
-	if err := PrivateDir(c.Dir); err != nil {
-		return "", "", err
-	}
-	dir, err := os.Stat(c.Dir)
-	if err != nil {
-		return "", "", err
-	}
-	if runtime.GOOS != "windows" && dir.Mode().Perm()&0022 != 0 {
-		return "", "", fmt.Errorf("%s must not be group- or world-writable", c.Dir)
-	}
-	path = filepath.Join(c.Dir, "mcp.token")
-	lock := flock.New(path+".lock", flock.SetPermissions(0600))
-	if err := lock.Lock(); err != nil {
-		return "", "", err
-	}
-	defer lock.Close()
-
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
+// EnsureMCPToken serializes first-time setup with other configuration edits.
+func (c *Config) EnsureMCPToken() (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var token string
+	err := withLockedConfig(c.File, func(filename string, data []byte) error {
+		var current struct {
+			MCP struct {
+				Token string `toml:"token"`
+			}
+		}
+		if err := toml.Unmarshal(data, &current); err != nil {
+			return err
+		}
+		token = current.MCP.Token
+		if token != "" {
+			return nil
+		}
+		doc, err := tomledit.Parse(bytes.NewReader(data))
+		if err != nil {
+			return err
+		}
 		var key [32]byte
 		rand.Read(key[:])
 		token = hex.EncodeToString(key[:])
-		return token, path, AtomicWrite(path, []byte(token+"\n"))
-	}
+		value, err := parser.ParseValue(strconv.Quote(token))
+		if err != nil {
+			return err
+		}
+		if err := setField(doc, parser.Key{"mcp", "token"}, value); err != nil {
+			return err
+		}
+		var out bytes.Buffer
+		if err := tomledit.Format(&out, doc); err != nil {
+			return err
+		}
+		if err := AtomicWrite(filename, out.Bytes()); err != nil {
+			return err
+		}
+		if sha256.Sum256(data) == c.digest {
+			c.digest = sha256.Sum256(out.Bytes())
+		}
+		return nil
+	})
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	if !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
-		return "", "", fmt.Errorf("%s must be a private regular file", path)
-	}
-	if info.Size() > 65 {
-		return "", "", fmt.Errorf("invalid MCP token file %s", path)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", "", err
-	}
-	token = strings.TrimSuffix(string(data), "\n")
-	if key, err := hex.DecodeString(token); err != nil || len(key) != 32 {
-		return "", "", fmt.Errorf("invalid MCP token file %s", path)
-	}
-	return token, path, nil
+	return token, nil
 }

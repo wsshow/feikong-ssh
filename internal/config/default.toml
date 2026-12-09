@@ -25,6 +25,7 @@ deny_commands = ["shutdown", "reboot", "halt", "poweroff", "mkfs", "rm -rf /"]
 [mcp]
 http_addr = "127.0.0.1:8080"
 token_env = "FKSSH_MCP_TOKEN"
+token = ""
 
 # Add hosts below. Explicit fields take precedence over OpenSSH.
 # [hosts.example]

@@ -26,9 +26,9 @@ func TestMCPHTTPPrintsGeneratedTokenInTerminal(t *testing.T) {
 	cmd, _ := e.command(t, "mcp", "--http", "0.0.0.0:0")
 	_, out := startTerminal(t, cmd)
 	out.waitFor(t, "MCP HTTP listening on")
-	data, err := os.ReadFile(filepath.Join(e.a.Config.Dir, "mcp.token"))
+	stored, err := config.Load(e.configFile)
 	check(t, err)
-	token := strings.TrimSpace(string(data))
+	token := stored.MCP.Token
 	if token == "" || !strings.Contains(out.buffer.String(), "MCP HTTP Bearer token: "+token+"\r\n") {
 		t.Fatal("startup terminal did not display the stored bearer token")
 	}

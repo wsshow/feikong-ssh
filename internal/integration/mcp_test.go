@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"feikong-ssh/internal/config"
 	"feikong-ssh/internal/job"
 	"feikong-ssh/internal/mcpserver"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -303,14 +304,17 @@ func TestMCPHTTPAutomaticToken(t *testing.T) {
 	for _, name := range []string{"first start", "restart"} {
 		t.Run(name, func(t *testing.T) {
 			url, logs := start(t, "0.0.0.0:0")
-			data, err := os.ReadFile(path)
+			stored, err := config.Load(e.configFile)
 			check(t, err)
-			current := strings.TrimSpace(string(data))
+			current := stored.MCP.Token
 			if len(current) != 64 || (token != "" && current != token) {
 				t.Fatal("invalid or changed generated token")
 			}
 			token = current
-			if !strings.Contains(logs, path) || strings.Contains(logs, token) {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatal("unexpected separate token file")
+			}
+			if !strings.Contains(logs, e.configFile) || strings.Contains(logs, token) {
 				t.Fatal("unexpected token diagnostic")
 			}
 			if status(t, url, "") != http.StatusUnauthorized || status(t, url, token) != http.StatusBadRequest {
