@@ -48,6 +48,21 @@ MCP 服务机上的收发目录和目标机上的授权目录，只把我选的�
 告诉我验证结果，以及下次如何启动和使用。
 ```
 
+### 为 Agent 安装 fkssh MCP 技能
+
+仓库提供 [fkssh-mcp 技能](skills/fkssh-mcp/SKILL.md)。将整个 `skills/fkssh-mcp/` 目录复制到客户端的技能目录，保留 `fkssh-mcp/SKILL.md` 这一层。例如，使用 Codex 的默认用户技能目录时，从本仓库根目录执行：
+
+```sh
+mkdir -p ~/.codex/skills
+cp -R skills/fkssh-mcp ~/.codex/skills/
+```
+
+让客户端加载新技能，并按 [MCP 接入说明](docs/mcp.md)连接 fkssh 服务。在 Codex 中可以这样验证，先把 `prod` 换成已配置的主机别名：
+
+```text
+使用 $fkssh-mcp，通过已连接的 fkssh MCP 检查 prod 的 SSH 连通性，告诉我结果。
+```
+
 ## 首次连接
 
 把下面的用户名和地址换成自己的服务器。
