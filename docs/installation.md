@@ -1,0 +1,35 @@
+# 安装选项、构建与发布
+
+## 安装选项
+
+[一键安装](../README.md#一键安装)默认将最新稳定版安装到当前用户主目录的 `.fkccs/bin`。脚本会校验 SHA-256 和程序版本。要安装指定版本或更换目录，在安装前设置环境变量 `FKSSH_VERSION`（例如 `v1.2.3`）或 `FKSSH_INSTALL_DIR`（绝对路径）。
+
+卸载时删除安装目录中的 `fkssh`（Windows 为 `fkssh.exe`）。如果还要清除配置、凭据、日志和任务记录，可在备份后删除 `~/.fkssh/`。
+
+## 从源码构建
+
+需要 Go 1.26.11 或以上版本。发布产物位于 `dist/`。
+
+```sh
+make build
+make dev
+make test
+make release VERSION=0.1.0
+```
+
+`make build` 生成当前平台的发布版，`make dev` 保留调试符号。 `make release` 生成 Linux、macOS 和 Windows 的 amd64 与 arm64 单二进制。Windows 产物使用 `.exe` 扩展名。Windows 上也可以在 PowerShell 中直接构建。
+
+```powershell
+$env:CGO_ENABLED = "0"
+go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=dev" -o dist/fkssh.exe ./cmd/fkssh
+```
+
+在仓库根目录执行上述命令。当前平台构建完成后，可运行 `./dist/fkssh version`（Windows 为 `.\dist\fkssh.exe version`）检查版本。
+
+## 测试
+
+`make test` 使用本地 SSH 和内存 SFTP 测试服务。Unix 终端集成测试使用 PTY，Windows 终端集成测试使用 ConPTY。Windows 测试可在 Windows 主机上使用 `go test ./...` 运行。
+
+## 发布到 GitHub Releases
+
+维护者推送形如 `v1.2.3` 的标签后，GitHub Actions 会运行测试，构建六个平台产物，并将它们和 `SHA256SUMS` 一起发布到 GitHub Releases。`v1.2.3-rc.1` 等预发布标签会标记为 Pre-release，可通过 `FKSSH_VERSION` 显式安装。
