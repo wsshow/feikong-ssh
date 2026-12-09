@@ -30,6 +30,10 @@ func ForHost(h config.Host, fingerprint string) Account {
 	return Account{h.User, h.Address(), fingerprint}
 }
 
+func (a Account) SavePrompt() string {
+	return fmt.Sprintf("Save SSH password for %s@%s in .fkssh for future connections, including MCP? [y/N]", a.User, a.Address)
+}
+
 func (a Account) id() string {
 	hash := sha256.Sum256([]byte(a.User + "\x00" + a.Address + "\x00" + a.Fingerprint))
 	return hex.EncodeToString(hash[:])

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"feikong-ssh/internal/config"
 	"feikong-ssh/internal/core"
+	"feikong-ssh/internal/credential"
 	"feikong-ssh/internal/forward"
 	"feikong-ssh/internal/job"
 	"feikong-ssh/internal/pool"
@@ -64,6 +66,7 @@ type model struct {
 	input         textinput.Model
 	prompt        *prompt
 	prompts       pool.Prompts
+	ask           func(context.Context, string, bool) (string, error)
 	forwardMode   string
 	listen        string
 	output        *viewport.Model
@@ -82,7 +85,7 @@ func Run(ctx context.Context, a *core.App, in, out *os.File) (string, *pool.Leas
 		m.status = err.Error()
 	}
 	p := tea.NewProgram(&m, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithAltScreen())
-	ask := func(c context.Context, label string, secret bool) (string, error) {
+	m.ask = func(c context.Context, label string, secret bool) (string, error) {
 		msg := prompt{label: label, secret: secret, response: make(chan string, 1)}
 		p.Send(msg)
 		select {
@@ -96,7 +99,7 @@ func Run(ctx context.Context, a *core.App, in, out *os.File) (string, *pool.Leas
 	}
 	m.prompts = pool.Prompts{
 		Confirm: func(c context.Context, addr, fp string) (bool, error) {
-			value, err := ask(c, fmt.Sprintf("Trust %s with fingerprint %s? [y/N]", addr, fp), false)
+			value, err := m.ask(c, fmt.Sprintf("Trust %s with fingerprint %s? [y/N]", addr, fp), false)
 			switch strings.ToLower(strings.TrimSpace(value)) {
 			case "y", "yes":
 				return true, err
@@ -105,7 +108,7 @@ func Run(ctx context.Context, a *core.App, in, out *os.File) (string, *pool.Leas
 			}
 		},
 		Secret: func(c context.Context, label string) ([]byte, error) {
-			value, err := ask(c, label, true)
+			value, err := m.ask(c, label, true)
 			return []byte(value), err
 		},
 	}
@@ -405,17 +408,47 @@ func (m *model) key(key string) tea.Cmd {
 		if m.page == hostsPage {
 			host := m.filtered()[m.index].Alias
 			m.busy, m.status = true, "Connecting to "+host+"…"
-			return func() tea.Msg {
-				start := time.Now()
-				lease, err := m.app.Pool.Acquire(m.ctx, host, m.prompts)
-				if err != nil {
-					err = m.app.Record("tui", "ssh", core.Details{Host: host}, start, err, false)
-				}
-				return connected{host, lease, err}
-			}
+			return func() tea.Msg { return m.connect(host) }
 		}
 	}
 	return nil
+}
+
+func (m *model) connect(host string) connected {
+	start := time.Now()
+	type accepted struct {
+		account  credential.Account
+		password []byte
+	}
+	var passwords []accepted
+	defer func() {
+		for _, item := range passwords {
+			clear(item.password)
+		}
+	}()
+	prompts := m.prompts
+	prompts.PasswordAccepted = func(account credential.Account, password []byte) {
+		passwords = append(passwords, accepted{account, bytes.Clone(password)})
+	}
+	lease, err := m.app.Pool.Acquire(m.ctx, host, prompts)
+	if err != nil {
+		err = m.app.Record("tui", "ssh", core.Details{Host: host}, start, err, false)
+		return connected{host: host, err: err}
+	}
+	for _, item := range passwords {
+		answer, err := m.ask(m.ctx, item.account.SavePrompt(), false)
+		if err != nil {
+			lease.Release()
+			return connected{host: host, err: err}
+		}
+		switch strings.ToLower(strings.TrimSpace(answer)) {
+		case "y", "yes":
+			if err := item.account.Save(m.app.Config.Dir, item.password); err != nil {
+				_, _ = m.ask(m.ctx, "Could not save SSH password: "+err.Error()+". Press Enter to continue.", false)
+			}
+		}
+	}
+	return connected{host: host, lease: lease}
 }
 
 func (m *model) jobOutput() {

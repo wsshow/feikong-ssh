@@ -278,7 +278,24 @@ func TestRememberPasswordForMCP(t *testing.T) {
 	s, ctx := stdio(t, e)
 	host := map[string]any{"host": "password-host"}
 	call(t, ctx, s, "ping", host, "auth_failed")
-	login("password-host", "", "y")
+	tuiLogin := func(answer string) {
+		t.Helper()
+		cmd, _ := e.command(t, "tui")
+		terminal, out := startTerminal(t, cmd)
+		send := func(value string) { t.Helper(); _, err := io.WriteString(terminal, value); check(t, err) }
+		out.waitFor(t, "Enter Connect")
+		send("/password-host\r\r")
+		out.waitFor(t, "password:")
+		send(password.Load().(string) + "\r")
+		out.waitFor(t, "[y/N]")
+		send(answer + "\r")
+		out.waitFor(t, "pty-ready")
+		send("end-session")
+		check(t, cmd.Wait())
+	}
+	tuiLogin("")
+	call(t, ctx, s, "ping", host, "auth_failed")
+	tuiLogin("y")
 	call(t, ctx, s, "ping", host, "")
 	password.Store("fixture-updated-password")
 	// A new MCP process cannot reuse the previous authenticated transport.

@@ -134,19 +134,16 @@ func (c *client) login(ctx context.Context, host, entry string, p pool.Prompts) 
 			clear(item.password)
 		}
 	}()
-	var onConnected func(context.Context, config.Host)
-	if entry == "cli" {
-		p.PasswordAccepted = func(account credential.Account, password []byte) {
-			passwords = append(passwords, acceptedPassword{account, bytes.Clone(password)})
+	p.PasswordAccepted = func(account credential.Account, password []byte) {
+		passwords = append(passwords, acceptedPassword{account, bytes.Clone(password)})
+	}
+	onConnected := func(ctx context.Context, h config.Host) {
+		if entry == "cli" && strings.Contains(host, "@") {
+			c.offerSaveHost(ctx, h)
 		}
-		onConnected = func(ctx context.Context, h config.Host) {
-			if strings.Contains(host, "@") {
-				c.offerSaveHost(ctx, h)
-			}
-			for _, item := range passwords {
-				c.offerSavePassword(ctx, item)
-				clear(item.password)
-			}
+		for _, item := range passwords {
+			c.offerSavePassword(ctx, item)
+			clear(item.password)
 		}
 	}
 	code, err := shell.Interactive(ctx, c.app.Pool, p, host, os.Stdin, os.Stdout, os.Stderr, onConnected)
@@ -163,8 +160,7 @@ type acceptedPassword struct {
 }
 
 func (c *client) offerSavePassword(ctx context.Context, item acceptedPassword) {
-	question := fmt.Sprintf("Save SSH password for %s@%s in .fkssh for future connections, including MCP? [y/N] ", item.account.User, item.account.Address)
-	answer, err := readTerminal(ctx, question, false)
+	answer, err := readTerminal(ctx, item.account.SavePrompt()+" ", false)
 	answer = strings.ToLower(strings.TrimSpace(answer))
 	if err != nil || (answer != "y" && answer != "yes") {
 		return
