@@ -23,6 +23,7 @@ import (
 	"feikong-ssh/internal/forward"
 	"feikong-ssh/internal/policy"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/term"
 )
 
 type empty struct{}
@@ -226,7 +227,11 @@ func RunHTTP(ctx context.Context, s *Server, a *core.App, addr string, diag io.W
 	if token == "" {
 		fmt.Fprintln(diag, "MCP HTTP authentication is disabled on loopback")
 	} else if tokenPath != "" {
-		fmt.Fprintln(diag, "MCP HTTP Bearer token file:", tokenPath)
+		if terminal, ok := diag.(*os.File); ok && term.IsTerminal(int(terminal.Fd())) {
+			fmt.Fprintln(diag, "MCP HTTP Bearer token:", token)
+		} else {
+			fmt.Fprintln(diag, "MCP HTTP Bearer token file:", tokenPath)
+		}
 	}
 	fmt.Fprintln(diag, "MCP HTTP listening on", ln.Addr())
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute,

@@ -21,6 +21,19 @@ import (
 	"golang.org/x/term"
 )
 
+func TestMCPHTTPPrintsGeneratedTokenInTerminal(t *testing.T) {
+	e := testEnv(t, "", false)
+	cmd, _ := e.command(t, "mcp", "--http", "0.0.0.0:0")
+	_, out := startTerminal(t, cmd)
+	out.waitFor(t, "MCP HTTP listening on")
+	data, err := os.ReadFile(filepath.Join(e.a.Config.Dir, "mcp.token"))
+	check(t, err)
+	token := strings.TrimSpace(string(data))
+	if token == "" || !strings.Contains(out.buffer.String(), "MCP HTTP Bearer token: "+token+"\r\n") {
+		t.Fatal("startup terminal did not display the stored bearer token")
+	}
+}
+
 func TestInteractivePTY(t *testing.T) {
 	e := testEnv(t, "", false)
 	cmd, _ := e.command(t, "target")
