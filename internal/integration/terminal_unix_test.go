@@ -3,17 +3,21 @@
 package integration
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"feikong-ssh/internal/config"
 
 	"github.com/creack/pty"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 	"golang.org/x/term"
 )
 
@@ -231,4 +235,67 @@ func TestTUIManageHosts(t *testing.T) {
 	checkHost("")
 	send("q")
 	check(t, cmd.Wait())
+}
+
+func TestRememberPasswordForMCP(t *testing.T) {
+	e := testEnv(t, "", false)
+	var password atomic.Value
+	password.Store("fixture-first-password")
+	f := newFixtureWithAuth(t, &ssh.ServerConfig{PasswordCallback: func(c ssh.ConnMetadata, value []byte) (*ssh.Permissions, error) {
+		if c.User() == "tester" && string(value) == password.Load().(string) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("invalid test credentials")
+	}})
+	addr := f.listener.Addr().String()
+	known, err := os.OpenFile(filepath.Join(e.a.Config.Dir, "known_hosts"), os.O_APPEND|os.O_WRONLY, 0600)
+	check(t, err)
+	_, err = fmt.Fprintln(known, knownhosts.Line([]string{addr}, f.key))
+	check(t, err)
+	check(t, known.Close())
+
+	login := func(target, alias, answer string) {
+		t.Helper()
+		cmd, _ := e.command(t, "ssh", target)
+		terminal, out := startTerminal(t, cmd)
+		send := func(value string) { t.Helper(); _, err := io.WriteString(terminal, value); check(t, err) }
+		out.waitFor(t, "password: ")
+		send(password.Load().(string) + "\r")
+		if alias != "" {
+			out.waitFor(t, "press Enter to skip")
+			send(alias + "\r")
+		}
+		out.waitFor(t, "[y/N]")
+		send(answer + "\r")
+		out.waitFor(t, "pty-ready")
+		send("end-session")
+		check(t, cmd.Wait())
+	}
+	login("tester@"+addr, "password-host", "")
+	if _, err := os.Stat(filepath.Join(e.a.Config.Dir, "credentials")); !os.IsNotExist(err) {
+		t.Fatalf("declining password storage created credential state: %v", err)
+	}
+	s, ctx := stdio(t, e)
+	host := map[string]any{"host": "password-host"}
+	call(t, ctx, s, "ping", host, "auth_failed")
+	login("password-host", "", "y")
+	call(t, ctx, s, "ping", host, "")
+	password.Store("fixture-updated-password")
+	// A new MCP process cannot reuse the previous authenticated transport.
+	s, ctx = stdio(t, e)
+	call(t, ctx, s, "ping", host, "auth_failed")
+	login("password-host", "", "y")
+	call(t, ctx, s, "ping", host, "")
+
+	// The default file-transfer prefix includes .fkssh itself.
+	dir := filepath.Join(e.a.Config.Dir, "credentials")
+	call(t, ctx, s, "write_file", map[string]any{"host": "target", "path": "/allowed/file", "content": "test"}, "")
+	entries, err := os.ReadDir(dir)
+	check(t, err)
+	for _, entry := range entries {
+		name := filepath.Join(dir, entry.Name())
+		args := map[string]any{"host": "target", "local_path": name, "remote_path": "/allowed/file"}
+		call(t, ctx, s, "upload", args, "path_denied")
+		call(t, ctx, s, "download", args, "path_denied")
+	}
 }

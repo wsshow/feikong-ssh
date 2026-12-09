@@ -12,14 +12,16 @@ import (
 
 	"feikong-ssh/internal/auth"
 	"feikong-ssh/internal/config"
+	"feikong-ssh/internal/credential"
 	"feikong-ssh/internal/hostkey"
 	"feikong-ssh/internal/policy"
 	"golang.org/x/crypto/ssh"
 )
 
 type Prompts struct {
-	Confirm hostkey.Confirm
-	Secret  auth.Secret
+	Confirm          hostkey.Confirm
+	Secret           auth.Secret
+	PasswordAccepted func(credential.Account, []byte)
 }
 
 type entry struct {
@@ -219,11 +221,13 @@ func (p *Pool) dial(ctx context.Context, via *ssh.Client, host config.Host, prom
 		return nil, "", err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
-	methods, dispose := auth.Methods(ctx, host, prompts.Secret)
-	defer dispose()
 	var fp string
+	attempt := auth.NewAttempt(ctx, host, prompts.Secret, func() ([]byte, error) {
+		return credential.ForHost(host, fp).Load(p.config.Dir)
+	})
+	defer attempt.Close()
 	var verified sync.Once
-	cfg := &ssh.ClientConfig{User: host.User, Auth: methods,
+	cfg := &ssh.ClientConfig{User: host.User, Auth: attempt.Methods,
 		HostKeyCallback: hostkey.Callback(ctx, p.config, prompts.Confirm, func(s string) {
 			verified.Do(func() { fp = s })
 		}),
@@ -236,9 +240,12 @@ func (p *Pool) dial(ctx context.Context, via *ssh.Client, host config.Host, prom
 	if err != nil {
 		_ = raw.Close()
 		if strings.Contains(err.Error(), "unable to authenticate") || strings.Contains(err.Error(), "no supported methods remain") {
-			err = policy.Fail("auth_failed", "SSH authentication failed; configure a private key or ssh-agent")
+			err = policy.Fail("auth_failed", "SSH authentication failed; configure a private key, use ssh-agent, or save a password with fkssh ssh")
 		}
 		return nil, "", err
+	}
+	if prompts.PasswordAccepted != nil && len(attempt.EnteredPassword) > 0 {
+		prompts.PasswordAccepted(credential.ForHost(host, fp), attempt.EnteredPassword)
 	}
 	return ssh.NewClient(conn, channels, requests), fp, nil
 }

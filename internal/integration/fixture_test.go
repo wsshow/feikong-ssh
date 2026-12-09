@@ -48,17 +48,22 @@ type dimensions struct {
 
 func newFixture(t *testing.T, client ssh.PublicKey) *fixture {
 	t.Helper()
+	return newFixtureWithAuth(t, &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, offered ssh.PublicKey) (*ssh.Permissions, error) {
+		if ssh.FingerprintSHA256(client) != ssh.FingerprintSHA256(offered) {
+			return nil, errors.New("fixture key mismatch")
+		}
+		return nil, nil
+	}})
+}
+
+func newFixtureWithAuth(t *testing.T, server *ssh.ServerConfig) *fixture {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	check(t, err)
 	f := &fixture{
 		listener: ln, files: sftp.InMemHandler(), pty: make(chan dimensions, 8), resize: make(chan dimensions, 8),
 		transports: make(map[net.Conn]bool),
-		server: &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, offered ssh.PublicKey) (*ssh.Permissions, error) {
-			if ssh.FingerprintSHA256(client) != ssh.FingerprintSHA256(offered) {
-				return nil, errors.New("fixture key mismatch")
-			}
-			return nil, nil
-		}},
+		server:     server,
 	}
 	signer, _ := keyPair(t)
 	f.key = signer.PublicKey()

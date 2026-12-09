@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"feikong-ssh/internal/config"
+	"feikong-ssh/internal/credential"
 	"feikong-ssh/internal/policy"
 	"feikong-ssh/internal/pool"
 	"github.com/pkg/sftp"
@@ -438,9 +439,10 @@ func SplitEndpoint(arg string) (host, name string, remote bool) {
 }
 
 type local struct {
-	root      *os.Root
-	base      string
-	protected []localProtection
+	root          *os.Root
+	base          string
+	protected     []localProtection
+	credentialDir string
 }
 
 type localProtection struct {
@@ -472,13 +474,40 @@ func (s Service) protectedPaths() []localProtection {
 	return protected
 }
 
+// Compare directory identities as well as paths on case-insensitive volumes.
+func (l local) checkCredentials(name string) error {
+	denied := policy.Fail("path_denied", "cannot transfer SSH credential files")
+	if policy.LocalContains(l.credentialDir, name) {
+		return denied
+	}
+	dir, err := os.Stat(l.credentialDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for current := name; ; current = filepath.Dir(current) {
+		st, err := os.Stat(current)
+		if err == nil && os.SameFile(dir, st) {
+			return denied
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if current == filepath.Dir(current) {
+			return nil
+		}
+	}
+}
+
 func (l local) checkDestination(name string) error {
 	for _, item := range l.protected {
 		if policy.LocalContains(item.name, name) && (item.tree || policy.LocalContains(name, item.name)) {
 			return policy.Fail("path_denied", "cannot write to protected local path %q", name)
 		}
 	}
-	return nil
+	return l.checkCredentials(name)
 }
 
 func (s Service) local(location string, restricted, write bool) (local, string, error) {
@@ -499,7 +528,7 @@ func (s Service) local(location string, restricted, write bool) (local, string, 
 	if err != nil {
 		return local{}, "", err
 	}
-	l := local{base: base}
+	l := local{base: base, credentialDir: filepath.Join(s.Config.Dir, credential.Directory)}
 	if write {
 		l.protected = s.protectedPaths()
 		if err := l.checkDestination(canonical); err != nil {
@@ -534,6 +563,9 @@ func (s Service) upload(ctx context.Context, r remote, l local, src, dst string,
 	}
 	dst, err := r.resolve(dst, true)
 	if err != nil {
+		return err
+	}
+	if err := l.checkCredentials(filepath.Join(l.base, src)); err != nil {
 		return err
 	}
 	st, err := l.root.Lstat(src)

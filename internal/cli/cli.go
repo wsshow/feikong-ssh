@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 
 	"feikong-ssh/internal/config"
 	"feikong-ssh/internal/core"
+	"feikong-ssh/internal/credential"
 	"feikong-ssh/internal/forward"
 	"feikong-ssh/internal/job"
 	"feikong-ssh/internal/mcpserver"
@@ -126,9 +128,26 @@ func (c *client) login(ctx context.Context, host, entry string, p pool.Prompts) 
 	if err := c.app.Config.PrepareLogin(host); err != nil {
 		return c.app.Record(entry, "ssh", core.Details{Host: host}, start, err, false)
 	}
+	var passwords []acceptedPassword
+	defer func() {
+		for _, item := range passwords {
+			clear(item.password)
+		}
+	}()
 	var onConnected func(context.Context, config.Host)
-	if entry == "cli" && strings.Contains(host, "@") {
-		onConnected = c.offerSaveHost
+	if entry == "cli" {
+		p.PasswordAccepted = func(account credential.Account, password []byte) {
+			passwords = append(passwords, acceptedPassword{account, bytes.Clone(password)})
+		}
+		onConnected = func(ctx context.Context, h config.Host) {
+			if strings.Contains(host, "@") {
+				c.offerSaveHost(ctx, h)
+			}
+			for _, item := range passwords {
+				c.offerSavePassword(ctx, item)
+				clear(item.password)
+			}
+		}
 	}
 	code, err := shell.Interactive(ctx, c.app.Pool, p, host, os.Stdin, os.Stdout, os.Stderr, onConnected)
 	err = c.app.Record(entry, "ssh", core.Details{Host: host}, start, err, code != 0)
@@ -136,6 +155,23 @@ func (c *client) login(ctx context.Context, host, entry string, p pool.Prompts) 
 		return status(code)
 	}
 	return err
+}
+
+type acceptedPassword struct {
+	account  credential.Account
+	password []byte
+}
+
+func (c *client) offerSavePassword(ctx context.Context, item acceptedPassword) {
+	question := fmt.Sprintf("Save SSH password for %s@%s in .fkssh for future connections, including MCP? [y/N] ", item.account.User, item.account.Address)
+	answer, err := readTerminal(ctx, question, false)
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	if err != nil || (answer != "y" && answer != "yes") {
+		return
+	}
+	if err := item.account.Save(c.app.Config.Dir, item.password); err != nil {
+		fmt.Fprintln(os.Stderr, "Could not save SSH password:", err)
+	}
 }
 
 func (c *client) offerSaveHost(ctx context.Context, host config.Host) {
