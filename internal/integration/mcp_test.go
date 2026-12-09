@@ -1,8 +1,11 @@
 package integration
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -255,17 +258,30 @@ func TestMCPHTTP(t *testing.T) {
 	if err == nil || !strings.Contains(string(output), "Bearer token is required") {
 		t.Fatalf("public HTTP startup incorrectly permitted: %v %s", err, output)
 	}
-	s, err := mcpserver.New(e.a, "test")
+	var logs bytes.Buffer
+	s, err := mcpserver.New(e.a, "test", &logs, false)
 	check(t, err)
 	handler, err := mcpserver.HTTPHandler(s, "0.0.0.0:0", "http-test-token", e.a.Config.Defaults.MaxFileBytes)
 	check(t, err)
 	server := httptest.NewServer(handler)
 	defer server.Close()
-	resp, err := server.Client().Get(server.URL)
+	resp, err := server.Client().Get(server.URL + "?key=private-query")
 	check(t, err)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != "Bearer" {
 		t.Fatalf("unexpected missing token response: %s", resp.Status)
+	}
+	bad, err := http.NewRequest(http.MethodPost, server.URL, strings.NewReader("private-body"))
+	check(t, err)
+	bad.Header.Set("Authorization", "Bearer http-test-token")
+	bad.Header.Set("Content-Type", "application/json")
+	bad.Header.Set("Accept", "application/json, text/event-stream")
+	bad.Header.Set("X-Forwarded-For", "192.0.2.99")
+	response, err := server.Client().Do(bad)
+	check(t, err)
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("malformed POST returned %d", response.StatusCode)
 	}
 	var usedProtocol atomic.Bool
 	client := &http.Client{
@@ -290,6 +306,18 @@ func TestMCPHTTP(t *testing.T) {
 		t.Fatalf("HTTP MCP exposes %d tools", len(res.Tools))
 	}
 	call(t, ctx, session, "exec", map[string]any{"host": "target", "command": "emit"}, "")
+	check(t, session.Close())
+	server.Close()
+	for _, field := range []string{"status=400", "transport=http", "peer=127.0.0.1", "status=401", "error_code=bearer_required", "method=tools/list", "tool=ssh_exec", "host=target", "exit_code=7", "duration_ms="} {
+		if !strings.Contains(logs.String(), field) {
+			t.Fatalf("missing %q in HTTP logs: %s", field, logs.String())
+		}
+	}
+	for _, private := range []string{"private-", "192.0.2.99", "http-test-token", "stdout-text"} {
+		if strings.Contains(logs.String(), private) {
+			t.Fatal("sensitive HTTP data in logs")
+		}
+	}
 	if !usedProtocol.Load() {
 		t.Fatal("client did not negotiate sessionless MCP 2026-07-28")
 	}
@@ -298,3 +326,88 @@ func TestMCPHTTP(t *testing.T) {
 type httpRoundTrip func(*http.Request) (*http.Response, error)
 
 func (h httpRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return h(r) }
+
+func TestMCPStdioRequestLogs(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		t.Run(fmt.Sprintf("verbose=%t", verbose), func(t *testing.T) {
+			e := testEnv(t, "", false)
+			args := []string{"mcp"}
+			if verbose {
+				args = append(args, "-v")
+			}
+			cmd, ctx := e.command(t, args...)
+			var logs bytes.Buffer
+			cmd.Stderr = &logs
+			s := connect(t, ctx, &mcp.CommandTransport{Command: cmd})
+			_, err := s.ListTools(ctx, nil)
+			check(t, err)
+			call(t, ctx, s, "exec", map[string]any{"host": "target", "command": "emit"}, "")
+			call(t, ctx, s, "write_file", map[string]any{"host": "target", "path": "/allowed/secret-path", "content": "secret-body"}, "")
+			shell := call(t, ctx, s, "shell_open", map[string]any{"host": "target"}, "")["session_id"]
+			call(t, ctx, s, "shell_read", map[string]any{"session_id": shell}, "")
+			call(t, ctx, s, "shell_read", map[string]any{"session_id": "secret-session"}, "not_supported")
+			call(t, ctx, s, "ping", map[string]any{"host": "secret-unknown-host"}, "host_not_found")
+			invalid, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "ssh_exec", Arguments: map[string]any{"command": 42}})
+			check(t, err)
+			if !invalid.IsError {
+				t.Fatal("invalid arguments were accepted")
+			}
+			_, err = s.CallTool(ctx, &mcp.CallToolParams{Name: "secret-tool", Arguments: map[string]any{}})
+			if err == nil {
+				t.Fatal("unknown tool was accepted")
+			}
+			check(t, s.Close())
+			out := logs.String()
+			for _, field := range []string{"transport=stdio", "method=tools/list", "tool=ssh_exec", "host=target", "exit_code=7", "result=failed", "duration_ms=", "error_code=host_not_found", "tool=unknown", "rpc_code=", "error_code=invalid_arguments"} {
+				if !strings.Contains(out, field) {
+					t.Fatalf("missing %q: %s", field, out)
+				}
+			}
+			var pollOK, pollFailed int
+			for _, line := range strings.Split(out, "\n") {
+				if strings.Contains(line, "tool=ssh_shell_read") {
+					if strings.Contains(line, "result=ok") {
+						pollOK++
+					}
+					if strings.Contains(line, "result=failed") {
+						pollFailed++
+					}
+				}
+			}
+			wantOK := 0
+			if verbose {
+				wantOK = 1
+			}
+			if pollOK != wantOK || pollFailed != 1 || strings.Contains(out, "mcp.request.start") != verbose {
+				t.Fatalf("unexpected polling or start logs: %s", out)
+			}
+			for _, private := range []string{"secret-", "stdout-text", "stderr-text", "emit", e.configFile, shell.(string)} {
+				if strings.Contains(out, private) {
+					t.Fatalf("request log contains private data: %s", out)
+				}
+			}
+		})
+	}
+}
+
+func TestStdioRejectedBeforeDispatch(t *testing.T) {
+	e := testEnv(t, "", false)
+	cmd, _ := e.command(t, "mcp")
+	in, err := cmd.StdinPipe()
+	check(t, err)
+	stdout, err := cmd.StdoutPipe()
+	check(t, err)
+	var logs bytes.Buffer
+	cmd.Stderr = &logs
+	check(t, cmd.Start())
+	defer in.Close()
+	_, err = fmt.Fprintln(in, `{"jsonrpc":"2.0","id":"private-id","method":"private-method"}`)
+	check(t, err)
+	out, err := bufio.NewReader(stdout).ReadBytes('\n')
+	check(t, err)
+	check(t, in.Close())
+	check(t, cmd.Wait())
+	if !json.Valid(out) || !strings.Contains(logs.String(), "rpc_code=") || strings.Contains(logs.String(), "private-") {
+		t.Fatalf("unexpected stdio rejection: stderr=%s stdout=%s", logs.String(), out)
+	}
+}

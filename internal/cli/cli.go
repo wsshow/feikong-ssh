@@ -70,7 +70,7 @@ func (c *client) load(cmd *cobra.Command) error {
 		return err
 	}
 	c.app = core.New(cfg, cmd.ErrOrStderr())
-	if c.verbose {
+	if c.verbose && cmd.Name() != "mcp" {
 		fmt.Fprintln(cmd.ErrOrStderr(), "configuration:", cfg.File)
 	}
 	return nil
@@ -394,7 +394,7 @@ func (c *client) mcpCommand() *cobra.Command {
 	var address string
 	cmd := &cobra.Command{Use: "mcp [--http [address]]", Short: "Serve the SSH tools over MCP", Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := mcpserver.New(c.app, c.version)
+			s, err := mcpserver.New(c.app, c.version, cmd.ErrOrStderr(), c.verbose)
 			if err != nil {
 				return err
 			}

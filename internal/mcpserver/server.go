@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"feikong-ssh/internal/core"
@@ -30,21 +33,37 @@ type auditable interface {
 	details(*core.App) core.Details
 }
 
-func add[In auditable, Out any](s *mcp.Server, a *core.App, name, description string, readOnly bool,
+func add[In auditable, Out any](s *Server, a *core.App, name, description string, readOnly bool,
 	f func(context.Context, In) (Out, error)) {
 	t := &mcp.Tool{
 		Name: name, Description: description,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, OpenWorldHint: new(true)},
 	}
-	mcp.AddTool(s, t, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+	s.tools[name] = true
+	mcp.AddTool(s.protocol, t, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		start := time.Now()
 		details := in.details(a)
+		event, _ := ctx.Value(callLogKey{}).(*callLog)
+		if event != nil && details.Host != "" {
+			if h, lookupErr := a.Config.Host(details.Host); lookupErr == nil {
+				event.host = a.Audit.Redact(h.Alias)
+			} else {
+				event.host = "unknown"
+			}
+		}
 		data, err := f(ctx, in)
 		failed := false
 		if res, ok := any(data).(remoteexec.Result); ok {
 			failed = res.ExitCode != 0
+			if event != nil && res.ExitCode >= 0 {
+				code := res.ExitCode
+				event.exitCode = &code
+			}
 		}
 		err = a.Record("mcp", strings.TrimPrefix(name, "ssh_"), details, start, err, failed)
+		if event != nil {
+			event.errorCode = policy.Code(err)
+		}
 		if err != nil {
 			value := map[string]any{"error_code": policy.Code(err), "message": a.Audit.Redact(err.Error())}
 			if name == "ssh_ping" {
@@ -103,11 +122,26 @@ func redactOutput(a *core.App, value any) any {
 	return redact(obj)
 }
 
-func New(a *core.App, version string) (*mcp.Server, error) {
+type Server struct {
+	protocol    *mcp.Server
+	tools       map[string]bool
+	log         *slog.Logger
+	verbose     bool
+	nextID      atomic.Uint64
+	stdioErrors sync.Map // active JSON-RPC errors already logged by receiving middleware
+}
+
+func New(a *core.App, version string, diagnostics io.Writer, verbose bool) (*Server, error) {
 	if _, err := a.Config.TransferDirs(); err != nil {
 		return nil, err
 	}
-	s := mcp.NewServer(&mcp.Implementation{Name: "fkssh", Version: version}, nil)
+	s := &Server{
+		protocol: mcp.NewServer(&mcp.Implementation{Name: "fkssh", Version: version}, nil),
+		tools:    make(map[string]bool),
+		log:      slog.New(slog.NewTextHandler(diagnostics, nil)),
+		verbose:  verbose,
+	}
+	s.protocol.AddReceivingMiddleware(s.logRequests)
 	addHostTools(s, a)
 	addJobTools(s, a)
 	addFileTools(s, a)
@@ -115,15 +149,26 @@ func New(a *core.App, version string) (*mcp.Server, error) {
 	return s, nil
 }
 
-func RunStdio(ctx context.Context, s *mcp.Server, maxFileBytes int64) error {
-	return s.Run(ctx, &mcp.StdioTransport{MaxLineLength: int(min(math.MaxInt, requestLimit(maxFileBytes)))})
+func RunStdio(ctx context.Context, s *Server, maxFileBytes int64) error {
+	err := s.protocol.Run(ctx, &mcp.IOTransport{
+		Reader: os.Stdin, Writer: stdioOutput{Writer: os.Stdout, server: s},
+		MaxLineLength: int(min(math.MaxInt, requestLimit(maxFileBytes))),
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Decoder errors can quote input. Keep protocol data off stderr.
+		return errors.New("stdio transport failed to process a JSON-RPC message")
+	}
+	return err
 }
 
 func requestLimit(maxFileBytes int64) int64 {
 	return min(math.MaxInt64/8, maxFileBytes)*6 + 65536
 }
 
-func HTTPHandler(s *mcp.Server, addr, token string, maxFileBytes int64) (http.Handler, error) {
+func HTTPHandler(s *Server, addr, token string, maxFileBytes int64) (http.Handler, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -131,16 +176,17 @@ func HTTPHandler(s *mcp.Server, addr, token string, maxFileBytes int64) (http.Ha
 	if token == "" && !forward.IsLoopback(host) {
 		return nil, policy.Fail("policy_denied", "a Bearer token is required for non-loopback MCP HTTP")
 	}
-	sdk := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{
+	sdk := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.protocol }, &mcp.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true, PropagateRequestCancellation: true,
 		MaxRequestBodyBytes: requestLimit(maxFileBytes),
+		OnRequestSummary:    observeHTTPCall,
 	})
 	origin := http.NewCrossOriginProtection().Handler(sdk)
 	if token == "" {
-		return origin, nil
+		return s.logHTTP(origin), nil
 	}
 	hash := sha256.Sum256([]byte(token))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.logHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scheme, cred, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 		provided := sha256.Sum256([]byte(cred))
 		if !ok || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare(provided[:], hash[:]) != 1 {
@@ -149,10 +195,10 @@ func HTTPHandler(s *mcp.Server, addr, token string, maxFileBytes int64) (http.Ha
 			return
 		}
 		origin.ServeHTTP(w, r)
-	}), nil
+	})), nil
 }
 
-func RunHTTP(ctx context.Context, s *mcp.Server, a *core.App, addr string, diag io.Writer) error {
+func RunHTTP(ctx context.Context, s *Server, a *core.App, addr string, diag io.Writer) error {
 	token := os.Getenv(a.Config.MCP.TokenEnv)
 	handler, err := HTTPHandler(s, addr, token, a.Config.Defaults.MaxFileBytes)
 	if err != nil {

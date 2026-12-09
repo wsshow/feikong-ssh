@@ -16,7 +16,6 @@ import (
 	"feikong-ssh/internal/pool"
 	"feikong-ssh/internal/sftpclient"
 	"feikong-ssh/internal/shell"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type hostArg struct {
@@ -46,7 +45,7 @@ type success struct {
 
 func completed(err error) (success, error) { return success{err == nil}, err }
 
-func addHostTools(s *mcp.Server, a *core.App) {
+func addHostTools(s *Server, a *core.App) {
 	add(s, a, "ssh_list_hosts", "List configured SSH host aliases.", true, func(_ context.Context, _ empty) (map[string][]config.Host, error) {
 		return map[string][]config.Host{"hosts": a.Config.Hosts()}, nil
 	})
@@ -88,7 +87,7 @@ type outputArg struct {
 	Limit        int64 `json:"limit,omitempty"`
 }
 
-func addJobTools(s *mcp.Server, a *core.App) {
+func addJobTools(s *Server, a *core.App) {
 	add(s, a, "ssh_job_start", "Start a remote background job.", false, func(_ context.Context, i commandArg) (map[string]string, error) {
 		meta, err := a.Jobs.Start(i.Host, i.Command, i.CWD)
 		return map[string]string{"job_id": meta.ID}, err
@@ -140,7 +139,7 @@ func (i renameArg) details(*core.App) core.Details {
 	return core.Details{Host: i.Host, Path: i.From + " -> " + i.To}
 }
 
-func addFileTools(s *mcp.Server, a *core.App) {
+func addFileTools(s *Server, a *core.App) {
 	p := pool.Prompts{}
 	add(s, a, "ssh_list_dir", "List entries in a remote directory.", true, func(ctx context.Context, i pathArg) (map[string][]sftpclient.FileInfo, error) {
 		list, err := a.Files.List(ctx, p, i.Host, i.Path)
@@ -230,7 +229,7 @@ func (i forwardID) details(a *core.App) core.Details {
 	return core.Details{Host: f.Host, Path: i.ID}
 }
 
-func addSessionTools(s *mcp.Server, a *core.App) {
+func addSessionTools(s *Server, a *core.App) {
 	p := pool.Prompts{}
 	add(s, a, "ssh_shell_open", "Open an SSH shell with a remote PTY.", false, func(ctx context.Context, i openArg) (map[string]string, error) {
 		id, err := a.Shells.Open(ctx, p, i.Host, i.Cols, i.Rows)
