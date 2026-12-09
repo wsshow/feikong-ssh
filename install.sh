@@ -2,17 +2,23 @@
 # fkssh installer for Linux and macOS.
 set -eu
 
-fail() { printf '%s错误%s  %s\n' "$accent" "$reset" "$*" >&2; exit 1; }
+fail() { printf '%s错误%s  %s\n' "$red" "$reset" "$*" >&2; exit 1; }
 step() { printf '%s[%s/3]%s %s\n' "$accent" "$1" "$reset" "$2"; }
 download() {
-    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 -o "$2" "$base/$1" ||
+    display=--silent
+    if [ "$1" != SHA256SUMS ] && [ -t 1 ] && [ -t 2 ] && [ "${TERM:-}" != dumb ]; then
+        display=--progress-bar
+    fi
+    curl -fSL "$display" --proto '=https' --proto-redir '=https' --retry 2 -o "$2" "$base/$1" ||
         fail "无法下载 $1，请确认 GitHub 上已有对应 Release 并检查网络。"
 }
 
 install_fkssh() {
-    accent='' reset=''
-    if [ -t 1 ] && [ "${TERM:-}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
+    accent='' green='' red='' reset=''
+    if [ -t 1 ] && [ -t 2 ] && [ "${TERM:-}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
         accent=$(printf '\033[1;36m')
+        green=$(printf '\033[1;32m')
+        red=$(printf '\033[1;31m')
         reset=$(printf '\033[0m')
     fi
     printf '\n%sfkssh%s · 一键安装\n\n' "$accent" "$reset"
@@ -34,6 +40,10 @@ install_fkssh() {
     case "$dir" in /*) ;; *) fail "安装目录必须是绝对路径。" ;; esac
     [ ! -d "$dir/fkssh" ] || fail "$dir/fkssh 已被目录占用。"
     command -v curl >/dev/null || fail "需要 curl 来下载发布文件。"
+    if [ -z "${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ]; then
+        https_proxy=${http_proxy:-${HTTP_PROXY:-}}
+        export https_proxy
+    fi
     command -v unzip >/dev/null || fail "需要 unzip 来解压安装包。"
     if command -v sha256sum >/dev/null; then hash=sha256sum
     elif command -v shasum >/dev/null; then hash=shasum
@@ -63,7 +73,7 @@ install_fkssh() {
 
     step 3 "安装到 $dir/fkssh"
     mv -f "$tmp/fkssh" "$dir/fkssh" || fail "无法更新 $dir/fkssh。"
-    printf '\n%s安装完成%s  fkssh %s\n' "$accent" "$reset" "$actual"
+    printf '\n%s安装完成%s  fkssh %s\n' "$green" "$reset" "$actual"
     if [ "$(command -v fkssh || true)" != "$dir/fkssh" ]; then
         quoted_dir=$(printf '%s' "$dir" | sed "s/'/'\\\\''/g")
         printf "在 sh、bash 或 zsh 中运行以下命令即可使用 fkssh：\n  export PATH='%s':\"\$PATH\"\n" "$quoted_dir"

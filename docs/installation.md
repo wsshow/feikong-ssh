@@ -8,6 +8,19 @@ Linux 和 macOS 的一键安装需要 `unzip`。手动安装时，下载匹配�
 
 卸载时删除安装目录中的 `fkssh`（Windows 为 `fkssh.exe`）。如果还要清除配置、凭据、日志和任务记录，可在备份后删除 `~/.fkssh/`。
 
+## 使用终端代理安装
+
+Linux 和 macOS 使用 curl。先在当前终端设置 `https_proxy`（例如 `export https_proxy=http://127.0.0.1:7890`），再运行 README 中的安装命令。下载脚本和 ZIP 都会使用该代理。curl 也支持 `ALL_PROXY` 和 `NO_PROXY`。
+
+Windows PowerShell 5.1 中可以显式指定引导脚本的代理。将示例地址换成本机代理，然后在 PowerShell 中执行：
+
+```powershell
+$env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+Invoke-RestMethod 'https://raw.githubusercontent.com/wsshow/feikong-ssh/main/install.ps1' -Proxy $env:HTTPS_PROXY -ErrorAction Stop | Invoke-Expression
+```
+
+下载 ZIP 和校验清单时，两端也支持只设置 `HTTP_PROXY` 的终端。Windows 配置了终端代理时优先使用 `curl.exe`，支持 `ALL_PROXY` 和 `NO_PROXY`。使用系统代理时由 `Invoke-WebRequest` 下载；缺少 `curl.exe` 的环境也可以通过 `HTTPS_PROXY` 指定 HTTP 代理。
+
 ## 从源码构建
 
 需要 Go 1.26.11 或以上版本。发布产物位于 `dist/`。

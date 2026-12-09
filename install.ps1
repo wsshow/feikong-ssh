@@ -1,11 +1,25 @@
 ﻿# fkssh installer for Windows PowerShell 5.1 and PowerShell 7.
 & {
     $ErrorActionPreference = 'Stop'
-    function Show-Status($Message) {
-        if ([Console]::IsOutputRedirected -or $env:NO_COLOR -or $env:TERM -eq 'dumb') {
+    $interactive = -not [Console]::IsOutputRedirected -and -not [Console]::IsErrorRedirected -and $env:TERM -ne 'dumb'
+    function Show-Status($Message, $Color = 'Cyan') {
+        if (-not $interactive -or $env:NO_COLOR) {
             Write-Output $Message
         } else {
-            Write-Host $Message -ForegroundColor Cyan
+            Write-Host $Message -ForegroundColor $Color
+        }
+    }
+
+    function Get-ReleaseFile($Url, $File, [switch]$ShowProgress) {
+        if ($curl) {
+            $display = if ($interactive -and $ShowProgress) { '--progress-bar' } else { '--silent' }
+            & $curl.Source --fail --location --show-error $display --retry 2 --proto '=https' --proto-redir '=https' --output $File $Url
+            if ($LASTEXITCODE -ne 0) { throw "curl 下载失败（退出码 $LASTEXITCODE）。" }
+        } else {
+            $ProgressPreference = if ($interactive -and $ShowProgress) { 'Continue' } else { 'SilentlyContinue' }
+            $options = @{}
+            if ($proxyUrl) { $options.Proxy = $proxyUrl }
+            Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $File @options
         }
     }
 
@@ -20,6 +34,16 @@
     }
     $version = $env:FKSSH_VERSION
     $base = 'https://github.com/wsshow/feikong-ssh/releases'
+    $proxyUrl = $env:HTTPS_PROXY
+    if (-not $proxyUrl) { $proxyUrl = $env:ALL_PROXY }
+    if (-not $proxyUrl) { $proxyUrl = $env:HTTP_PROXY }
+    $curl = $null
+    if ($proxyUrl -or $env:NO_PROXY) {
+        $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
+    if (-not $curl -and $proxyUrl -and ($proxyUrl -notmatch '^https?://' -or $env:NO_PROXY)) {
+        throw '使用 SOCKS 代理或终端代理绕过列表需要 curl.exe。'
+    }
     if (-not $version -or $version -eq 'latest') {
         $version = 'latest'
         $base += '/latest/download'
@@ -36,16 +60,17 @@
     $dest = Join-Path $dir 'fkssh.exe'
     $tmp = Join-Path $dir ([IO.Path]::GetRandomFileName())
     [void][IO.Directory]::CreateDirectory($tmp)
+    $useHttpProxy = $curl -and $env:HTTP_PROXY -and -not ($env:HTTPS_PROXY -or $env:ALL_PROXY)
     try {
+        if ($useHttpProxy) { $env:HTTPS_PROXY = $env:HTTP_PROXY }
         $asset = "fkssh-windows-$arch.zip"
         $exe = Join-Path $tmp 'fkssh.exe'
         $sums = Join-Path $tmp 'SHA256SUMS'
         $payload = Join-Path $tmp $asset
         Show-Status "[1/3] 下载 $asset  ($version)"
         try {
-            $ProgressPreference = 'SilentlyContinue'
-            Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS" -OutFile $sums
-            Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile $payload
+            Get-ReleaseFile "$base/SHA256SUMS" $sums
+            Get-ReleaseFile "$base/$asset" $payload -ShowProgress
         } catch {
             throw "下载失败，请确认 GitHub 上已有对应 Release 并检查网络。 $($_.Exception.Message)"
         }
@@ -78,9 +103,10 @@
             [IO.File]::Move($exe, $dest)
         }
     } finally {
+        if ($useHttpProxy) { Remove-Item Env:HTTPS_PROXY }
         Remove-Item -LiteralPath $tmp -Recurse -Force
     }
-    Show-Status "安装完成  fkssh $actual"
+    Show-Status "安装完成  fkssh $actual" Green
     $resolved = Get-Command fkssh -ErrorAction SilentlyContinue
     if ($resolved.Source -ne $dest) {
         $quotedDir = $dir.Replace("'", "''")

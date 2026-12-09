@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/wsshow/feikong-ssh/main/install.sh 
 powershell -NoProfile -Command "irm 'https://raw.githubusercontent.com/wsshow/feikong-ssh/main/install.ps1' -ErrorAction Stop | iex"
 ```
 
-默认安装到用户主目录的 `.fkccs/bin`。按提示设置 `PATH` 后，运行 `fkssh version` 验证安装。再次运行安装命令即可升级。指定版本或目录见[安装选项](docs/installation.md#安装选项)。
+默认安装到用户主目录的 `.fkccs/bin`。按提示设置 `PATH` 后，运行 `fkssh version` 验证安装。再次运行安装命令即可升级。详见[安装选项](docs/installation.md#安装选项)和[终端代理](docs/installation.md#使用终端代理安装)。
 
 ## 首次连接
 
