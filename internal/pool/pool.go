@@ -108,7 +108,7 @@ func (p *Pool) Acquire(ctx context.Context, alias string, prompts Prompts) (*Lea
 	host := chain[len(chain)-1]
 	var ids []string
 	for _, h := range chain {
-		ids = append(ids, h.Alias+"\x00"+h.User+"\x00"+h.Address())
+		ids = append(ids, h.Alias+"\x00"+h.User+"\x00"+h.Address()+"\x00"+h.IdentityFile)
 	}
 	key := strings.Join(ids, "\x01")
 	for {

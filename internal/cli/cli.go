@@ -102,7 +102,7 @@ func (c *client) root() *cobra.Command {
 			_, err := fmt.Fprintln(cmd.OutOrStdout(), c.version)
 			return err
 		}},
-		&cobra.Command{Use: "ssh <host>", Short: "Open an interactive SSH session", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		&cobra.Command{Use: "ssh <alias|user@host[:port]>", Short: "Open an interactive SSH session", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			return c.login(cmd.Context(), args[0], "cli", terminalPrompts())
 		}},
 		&cobra.Command{Use: "exec <host> -- <command> [args...]", Short: "Execute a remote command", Args: commandArgs, RunE: c.exec},
@@ -123,15 +123,43 @@ func commandArgs(cmd *cobra.Command, args []string) error {
 
 func (c *client) login(ctx context.Context, host, entry string, p pool.Prompts) error {
 	start := time.Now()
-	if _, err := c.app.Config.Host(host); err != nil {
+	if err := c.app.Config.PrepareLogin(host); err != nil {
 		return c.app.Record(entry, "ssh", core.Details{Host: host}, start, err, false)
 	}
-	code, err := shell.Interactive(ctx, c.app.Pool, p, host, os.Stdin, os.Stdout, os.Stderr)
+	var onConnected func(context.Context, config.Host)
+	if entry == "cli" && strings.Contains(host, "@") {
+		onConnected = c.offerSaveHost
+	}
+	code, err := shell.Interactive(ctx, c.app.Pool, p, host, os.Stdin, os.Stdout, os.Stderr, onConnected)
 	err = c.app.Record(entry, "ssh", core.Details{Host: host}, start, err, code != 0)
 	if err == nil && code != 0 {
 		return status(code)
 	}
 	return err
+}
+
+func (c *client) offerSaveHost(ctx context.Context, host config.Host) {
+	for {
+		alias, err := readTerminal(ctx, "Save this host? Enter an alias, or press Enter to skip: ", false)
+		if err != nil {
+			return
+		}
+		alias = strings.TrimSpace(alias)
+		if alias == "" {
+			return
+		}
+		start := time.Now()
+		err = c.app.Config.SaveConnectedHost(alias, host)
+		c.app.Record("cli", "save_host", core.Details{Host: alias}, start, err, false)
+		if err == nil {
+			fmt.Fprintf(os.Stderr, "Saved %s. Select it in fkssh tui.\n", alias)
+			return
+		}
+		fmt.Fprintln(os.Stderr, "Could not save host:", err)
+		if code := policy.Code(err); code != "invalid_alias" && code != "alias_exists" {
+			return
+		}
+	}
 }
 
 func (c *client) exec(cmd *cobra.Command, args []string) error {
@@ -364,6 +392,38 @@ func (c *client) runTUI(cmd *cobra.Command, _ []string) error {
 	return err
 }
 
+func readTerminal(ctx context.Context, prompt string, secret bool) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	state, err := term.MakeRaw(int(os.Stdin.Fd()))
+	if err != nil {
+		return "", err
+	}
+	defer term.Restore(int(os.Stdin.Fd()), state)
+	in, err := cancelreader.NewReader(os.Stdin)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	stop := context.AfterFunc(ctx, func() { in.Cancel() })
+	defer stop()
+	t := term.NewTerminal(struct {
+		io.Reader
+		io.Writer
+	}{in, os.Stderr}, prompt)
+	var value string
+	if secret {
+		value, err = t.ReadPassword(prompt)
+	} else {
+		value, err = t.ReadLine()
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return value, err
+}
+
 func terminalPrompts() pool.Prompts {
 	if !shell.Terminal(os.Stdin, os.Stdout) {
 		return pool.Prompts{}
@@ -372,35 +432,7 @@ func terminalPrompts() pool.Prompts {
 	read := func(ctx context.Context, prompt string, secret bool) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		state, err := term.MakeRaw(int(os.Stdin.Fd()))
-		if err != nil {
-			return "", err
-		}
-		defer term.Restore(int(os.Stdin.Fd()), state)
-		in, err := cancelreader.NewReader(os.Stdin)
-		if err != nil {
-			return "", err
-		}
-		defer in.Close()
-		stop := context.AfterFunc(ctx, func() { in.Cancel() })
-		defer stop()
-		t := term.NewTerminal(struct {
-			io.Reader
-			io.Writer
-		}{in, os.Stderr}, prompt)
-		var value string
-		if secret {
-			value, err = t.ReadPassword(prompt)
-		} else {
-			value, err = t.ReadLine()
-		}
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		return value, err
+		return readTerminal(ctx, prompt, secret)
 	}
 	return pool.Prompts{
 		Confirm: func(ctx context.Context, addr, fp string) (bool, error) {

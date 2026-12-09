@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"feikong-ssh/internal/policy"
@@ -49,13 +51,13 @@ type Defaults struct {
 
 type Host struct {
 	Alias              string   `json:"alias" toml:"-"`
-	Hostname           string   `json:"hostname"`
-	Port               int      `json:"port"`
-	User               string   `json:"user"`
+	Hostname           string   `json:"hostname" toml:"hostname"`
+	Port               int      `json:"port" toml:"port"`
+	User               string   `json:"user" toml:"user"`
 	IdentityFile       string   `json:"-" toml:"identity_file"`
-	Jump               []string `json:"jump"`
+	Jump               []string `json:"jump" toml:"jump"`
 	RemotePathPrefixes []string `json:"-" toml:"remote_path_prefixes"`
-	Readonly           bool     `json:"readonly"`
+	Readonly           bool     `json:"readonly" toml:"readonly"`
 }
 
 type override struct {
@@ -87,6 +89,8 @@ type Config struct {
 		TokenEnv string `toml:"token_env"`
 	}
 	Overrides map[string]override `toml:"hosts"`
+	mu        sync.RWMutex
+	digest    [sha256.Size]byte
 	hosts     map[string]Host
 	openSSH   *sshconfig.Config
 	user      string
@@ -102,15 +106,6 @@ func Load(explicit string) (*Config, error) {
 		return nil, err
 	}
 	c := &Config{Home: home, Dir: filepath.Join(home, ".fkssh"), hosts: make(map[string]Host)}
-	if err := toml.Unmarshal(defaults, c); err != nil {
-		return nil, err
-	}
-	if account, err := user.Current(); err == nil {
-		c.user = account.Username
-		if _, name, ok := strings.Cut(c.user, "\\"); ok {
-			c.user = name
-		}
-	}
 	if explicit == "" {
 		explicit = os.Getenv("FKSSH_CONFIG")
 	}
@@ -127,6 +122,21 @@ func Load(explicit string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return c.decode(data)
+}
+
+// decode populates a fresh configuration before it becomes visible to callers.
+func (c *Config) decode(data []byte) (*Config, error) {
+	c.digest = sha256.Sum256(data)
+	if err := toml.Unmarshal(defaults, c); err != nil {
+		return nil, err
+	}
+	if account, err := user.Current(); err == nil {
+		c.user = account.Username
+		if _, name, ok := strings.Cut(c.user, "\\"); ok {
+			c.user = name
+		}
+	}
 	if err := toml.Unmarshal(data, c); err != nil {
 		return nil, fmt.Errorf("%s: %w", c.File, err)
 	}
@@ -135,6 +145,7 @@ func Load(explicit string) (*Config, error) {
 	}
 	names := make(map[string]bool)
 	if c.OpenSSH.ReadConfig {
+		var err error
 		c.openSSH, err = sshconfig.Load(c.Expand(c.OpenSSH.ConfigPath), c.Home)
 		if err != nil {
 			return nil, err
@@ -152,6 +163,9 @@ func Load(explicit string) (*Config, error) {
 		names[name] = true
 	}
 	for name := range names {
+		if !validAlias(name) {
+			return nil, fmt.Errorf("invalid host alias %q", name)
+		}
 		h, err := c.resolve(name, c.Overrides[name])
 		if err != nil {
 			return nil, err
@@ -208,9 +222,6 @@ func (c *Config) validate() error {
 func (c *Config) resolve(name string, o override) (Host, error) {
 	h := Host{Alias: name, Hostname: name, User: c.user, Port: 22, Jump: []string{},
 		RemotePathPrefixes: o.RemotePathPrefixes, Readonly: c.Defaults.Readonly || o.Readonly}
-	if strings.ContainsAny(name, " \t\r\n/\\@:*?") || name == "" {
-		return h, fmt.Errorf("invalid host alias %q", name)
-	}
 	get := func(key string) string {
 		if c.openSSH != nil {
 			return c.openSSH.Get(name, key)
@@ -277,6 +288,8 @@ func (c *Config) Expand(p string) string {
 }
 
 func (c *Config) Host(alias string) (Host, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	if h, ok := c.hosts[alias]; ok {
 		return h, nil
 	}
@@ -284,6 +297,8 @@ func (c *Config) Host(alias string) (Host, error) {
 }
 
 func (c *Config) Hosts() []Host {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	names := make([]string, 0, len(c.hosts))
 	for name := range c.hosts {
 		names = append(names, name)
@@ -333,29 +348,27 @@ func (c *Config) Chain(alias string) ([]Host, error) {
 }
 
 func (c *Config) jump(ref string) (Host, error) {
-	if h, ok := c.hosts[ref]; ok {
+	if h, err := c.Host(ref); err == nil {
 		return h, nil
 	}
-	user, addr, ok := strings.Cut(ref, "@")
-	if !ok || user == "" || addr == "" || strings.ContainsAny(ref, " \t\r\n/\\") {
+	if !strings.Contains(ref, "@") {
 		return Host{}, policy.Fail("host_not_found", "unknown jump alias %q", ref)
 	}
-	name, port := strings.Trim(addr, "[]"), 22
-	if host, p, err := net.SplitHostPort(addr); err == nil {
-		name = host
-		port, err = strconv.Atoi(p)
-		if err != nil || port < 1 || port > 65535 || name == "" {
-			return Host{}, policy.Fail("host_not_found", "invalid jump address %q", ref)
-		}
-	} else if strings.Contains(name, ":") && net.ParseIP(name) == nil {
+	user, name, port, err := destination(ref)
+	if err != nil {
 		return Host{}, policy.Fail("host_not_found", "invalid jump address %q", ref)
 	}
-	if h, ok := c.hosts[name]; ok {
+	if h, err := c.Host(name); err == nil {
 		h.User = user
-		if addr != name {
-			h.Port = port
+		if port != nil {
+			h.Port = *port
 		}
 		return h, nil
 	}
-	return Host{Alias: user + "@" + net.JoinHostPort(name, strconv.Itoa(port)), Hostname: name, User: user, Port: port}, nil
+	h := Host{Hostname: name, User: user, Port: 22}
+	if port != nil {
+		h.Port = *port
+	}
+	h.Alias = user + "@" + h.Address()
+	return h, nil
 }

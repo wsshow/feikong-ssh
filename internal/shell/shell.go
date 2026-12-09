@@ -28,7 +28,7 @@ func termType() string {
 	return "xterm-256color"
 }
 
-func Interactive(ctx context.Context, p *pool.Pool, prompts pool.Prompts, host string, in, out, errOut *os.File) (int, error) {
+func Interactive(ctx context.Context, p *pool.Pool, prompts pool.Prompts, host string, in, out, errOut *os.File, onConnected func(context.Context, config.Host)) (int, error) {
 	if !Terminal(in, out) {
 		return 1, policy.Fail("not_supported", "interactive SSH requires terminal input and output")
 	}
@@ -47,6 +47,12 @@ func Interactive(ctx context.Context, p *pool.Pool, prompts pool.Prompts, host s
 	}
 	if err := session.RequestPty(termType(), height, width, ssh.TerminalModes{}); err != nil {
 		return 1, err
+	}
+	if onConnected != nil {
+		onConnected(ctx, lease.Host)
+		if err := ctx.Err(); err != nil {
+			return 1, err
+		}
 	}
 	state, err := term.MakeRaw(int(in.Fd()))
 	if err != nil {

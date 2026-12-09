@@ -25,12 +25,19 @@ func PrivateDir(dir string) error {
 }
 
 func AtomicWrite(filename string, data []byte) error {
+	return atomicWrite(filename, data, 0600)
+}
+
+func atomicWrite(filename string, data []byte, mode os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(filename), ".fkssh-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
 	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
 	if err == nil {
 		err = f.Sync()
 	}

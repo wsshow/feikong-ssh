@@ -38,7 +38,7 @@ user = "jump"
 identity_file = "~/.ssh/id_ed25519"
 ```
 
-命令只接受配置中存在的主机别名。fkssh 从自己的 `known_hosts` 和 OpenSSH 的 `known_hosts` 校验每一跳。首次连接时，可在终端或 TUI 核对并确认未知指纹。认证优先使用配置的密钥和 ssh-agent。CLI 和 TUI 可以在终端请求密码或私钥口令，MCP 使用密钥或 agent。
+交互登录支持主机别名，也支持临时指定 `用户@主机[:端口]`。省略端口时使用匹配的配置或默认端口 22。直连成功后，输入别名并按 Enter 即可将主机保存到当前 fkssh 配置。下次打开 TUI 就能选中该别名连接。直接按 Enter 会跳过保存并进入远端终端。其他 CLI 子命令和 MCP 工具通过配置中的别名选择主机。fkssh 从自己的 `known_hosts` 和 OpenSSH 的 `known_hosts` 校验每一跳。首次连接时，可在终端或 TUI 核对并确认未知指纹。认证优先使用配置的密钥和 ssh-agent。CLI 和 TUI 可以在终端请求密码或私钥口令，MCP 使用密钥或 agent。
 
 一旦设置远端路径前缀，SFTP 读写都受此前缀限制。空前缀只允许读取。全局或主机只读模式禁止文件写入、删除、重命名和远程转发。远程删除、远程转发和非 loopback 监听需要分别在 `[policy]` 中启用。下载会保护 OpenSSH 文件、配置的私钥和 fkssh 状态文件。命令过滤检查远端命令的词和命令位置。远端账户权限仍决定远端 shell 和命令实际能访问的资源。
 
@@ -50,6 +50,8 @@ identity_file = "~/.ssh/id_ed25519"
 fkssh hosts
 fkssh prod
 fkssh ssh prod
+fkssh ssh nist@192.168.11.133
+fkssh ssh nist@192.168.11.133:2222
 fkssh exec prod -- uname -a
 fkssh exec prod -- 'printf "one\\ntwo\\n" | wc -l'
 fkssh ls prod:/srv/app
@@ -62,7 +64,22 @@ fkssh forward list
 fkssh tui
 ```
 
-`exec` 单个命令参数按 shell 命令串传递，多个参数逐个引用。远端退出码会成为 CLI 退出码。转发监听可用 `host:port` 或单独的端口，单独端口绑定到 `127.0.0.1`。转发随所在进程存活。TUI 中用 `h`、`j`、`f` 切换主机、任务和转发，按 `/` 过滤主机，按 Enter 连接或查看任务输出。
+`exec` 单个命令参数按 shell 命令串传递，多个参数逐个引用。远端退出码会成为 CLI 退出码。转发监听可用 `host:port` 或单独的端口，单独端口绑定到 `127.0.0.1`。转发随所在进程存活。
+
+### TUI 主机管理
+
+运行 `fkssh tui`。用 `h`、`j`、`f` 切换主机、任务和转发，按 `?` 查看当前页面的快捷键。
+
+| 主机页按键 | 操作 |
+| --- | --- |
+| `a` | 新增主机，填写别名、`用户@主机[:端口]` 和可选的私钥路径 |
+| `e` | 编辑选中主机的连接地址、用户、端口和私钥 |
+| `D` 或 Delete | 删除选中主机的 fkssh 配置，按 `y` 确认，按 Esc 取消 |
+| `/` | 按别名、用户或地址筛选，Enter 应用，筛选框内按 Esc 清空 |
+| ↑ / ↓、Enter | 选择主机并连接 |
+| `d` | 查看来源、跳板和路径限制 |
+
+表单中用 Tab / Shift+Tab 切换字段，按 Ctrl+S 或在最后一项按 Enter 保存，Esc 取消。保存立即写入当前使用的 TOML 文件（默认为 `~/.fkssh/config.toml`，也支持 `--config` 和 `FKSSH_CONFIG`），之后可用 `fkssh ssh 别名` 连接。编辑 OpenSSH 导入的主机会在 fkssh 配置中创建覆盖项，删除该覆盖项会恢复导入值。纯 OpenSSH 条目由其源文件管理。
 
 ## 后台任务
 

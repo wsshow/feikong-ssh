@@ -54,6 +54,9 @@ type model struct {
 	index         int
 	filter        textinput.Model
 	filtering     bool
+	form          *hostForm
+	deleting      string
+	help          bool
 	detail        bool
 	width, height int
 	status        string
@@ -123,7 +126,7 @@ func (m *model) filtered() []config.Host {
 	query := strings.ToLower(m.filter.Value())
 	var result []config.Host
 	for _, host := range m.hosts {
-		if strings.Contains(strings.ToLower(host.Alias), query) {
+		if strings.Contains(strings.ToLower(host.Alias+" "+host.User+"@"+host.Address()), query) {
 			result = append(result, host)
 		}
 	}
@@ -161,6 +164,7 @@ func (m *model) count() int {
 func (m *model) setInput(label string, secret bool) tea.Cmd {
 	m.input = textinput.New()
 	m.input.Prompt = "› "
+	m.input.Width = max(1, m.width-4)
 	m.input.Placeholder = label
 	m.input.CharLimit = 4096
 	if secret {
@@ -173,6 +177,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = v.Width, v.Height
+		m.filter.Width = max(1, m.width-12)
+		m.input.Width = max(1, m.width-4)
+		if m.form != nil {
+			for i := range m.form.fields {
+				m.form.fields[i].Width = m.fieldWidth()
+			}
+		}
 		if m.output != nil {
 			m.output.Width, m.output.Height = max(1, m.width-2), max(1, m.height-6)
 		}
@@ -202,6 +213,22 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if v.String() == "ctrl+c" {
 			return m, tea.Quit
 		}
+		if m.form != nil {
+			return m, m.formInput(v)
+		}
+		if m.deleting != "" {
+			switch v.String() {
+			case "y", "Y":
+				m.deleteHost()
+			case "esc", "n", "N", "enter":
+				m.deleting = ""
+			}
+			return m, nil
+		}
+		if m.help {
+			m.help = false
+			return m, nil
+		}
 		if m.prompt != nil {
 			return m, m.promptInput(v)
 		}
@@ -222,6 +249,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.filtering {
 			if v.String() == "esc" || v.String() == "enter" {
+				if v.String() == "esc" {
+					m.filter.Reset()
+					m.index = 0
+				}
 				m.filtering = false
 				m.filter.Blur()
 				return m, nil
@@ -235,6 +266,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	default:
 		var cmd tea.Cmd
 		switch {
+		case m.form != nil:
+			return m, m.formInput(msg)
 		case m.prompt != nil || m.forwardMode != "":
 			m.input, cmd = m.input.Update(msg)
 		case m.filtering:
@@ -298,6 +331,24 @@ func (m *model) forwardInput(key tea.KeyMsg) tea.Cmd {
 
 func (m *model) key(key string) tea.Cmd {
 	switch key {
+	case "?":
+		m.help = true
+	case "a":
+		if m.page == hostsPage {
+			return m.openForm(false)
+		}
+	case "e", "delete", "D":
+		if m.page == hostsPage && m.count() > 0 {
+			if key == "e" {
+				return m.openForm(true)
+			}
+			h := m.filtered()[m.index]
+			if !m.app.Config.Managed(h.Alias) {
+				m.status = "Remove " + h.Alias + " in your OpenSSH config"
+				return nil
+			}
+			m.deleting = h.Alias
+		}
 	case "q":
 		return tea.Quit
 	case "h", "j", "f":
@@ -394,51 +445,106 @@ func clean(s string) string {
 	}, ansi.Strip(s))
 }
 
+// Wrap between shortcuts so each key stays beside its action on narrow screens.
+func (m *model) hint(s string) string {
+	width := max(1, m.width)
+	var lines []string
+	var line string
+	for _, shortcut := range strings.Split(s, "   ") {
+		if line != "" && ansi.StringWidth(line)+3+ansi.StringWidth(shortcut) > width {
+			lines = append(lines, line)
+			line = ""
+		}
+		if line != "" {
+			line += "   "
+		}
+		line += shortcut
+	}
+	lines = append(lines, line)
+	return muted.Render(ansi.Hardwrap(strings.Join(lines, "\n"), width, true))
+}
+
 func (m *model) View() string {
+	if m.form != nil {
+		return m.formView()
+	}
 	if m.output != nil {
-		return title.Render("Job output") + "\n\n" + m.output.View() + "\n" + muted.Render("↑ ↓ Scroll   Esc Back")
+		return title.Render("fkssh · Job output") + "\n\n" + m.output.View() + "\n" + m.hint("↑ ↓ Scroll   Esc Back")
 	}
-	var b strings.Builder
 	pageName := []string{"Hosts", "Jobs", "Forwards"}[m.page]
-	fmt.Fprintf(&b, "%s\n%s\n\n", title.Render("fkssh · "+pageName), muted.Render("h Hosts   j Jobs   f Forwards   q Quit"))
+	header := title.Render("fkssh · " + pageName)
+	if m.deleting != "" {
+		return header + "\n\n" + ansi.Hardwrap("Remove fkssh settings for "+clean(m.deleting)+"?", max(1, m.width), true) + "\n\n" + m.hint("y Remove   Enter / Esc Cancel")
+	}
 	rows, hint, detail := m.rows()
+	if m.help {
+		return header + "\n\n" + title.Render("Keyboard shortcuts") + "\n\n" + m.hint("h Hosts   j Jobs   f Forwards   q Quit") + "\n" + m.hint("↑ ↓ Select   "+hint) + "\n\n" + m.hint("Press any key to return")
+	}
+	tabs := []string{"h Hosts", "j Jobs", "f Forwards"}
+	tabs[m.page] = selected.Render(tabs[m.page])
+	if len(rows) > 0 && m.width >= 40 {
+		header += "  " + muted.Render(fmt.Sprintf("%d / %d", m.index+1, len(rows)))
+	}
+	lines := []string{header, ansi.Wrap(strings.Join(tabs, "   ")+"   "+muted.Render("q Quit"), max(1, m.width), "")}
+	if m.height >= 16 {
+		lines = append(lines, "")
+	}
 	if m.page == hostsPage {
-		fmt.Fprintln(&b, m.filter.View())
-	}
-	budget := max(1, m.height-10)
-	start := max(0, m.index-budget+1)
-	if len(rows) == 0 {
-		fmt.Fprintln(&b, "No "+strings.ToLower(pageName)+" to display.")
-	}
-	for i := start; i < min(len(rows), start+budget); i++ {
-		text := clean(rows[i])
-		if i == m.index {
-			fmt.Fprintln(&b, selected.Render(ansi.Truncate("› "+text, max(8, m.width-2), "…")))
-		} else {
-			fmt.Fprintln(&b, ansi.Truncate("  "+text, max(8, m.width-2), "…"))
+		if m.filtering || m.filter.Value() != "" {
+			lines = append(lines, m.filter.View())
+		}
+		if len(rows) > 0 && m.width >= 45 {
+			lines = append(lines, muted.Render("  "+m.hostRow("ALIAS", "DESTINATION", "SOURCE")))
 		}
 	}
-	if detail != "" {
-		fmt.Fprintln(&b, "\n"+clean(detail))
-	}
-	var state string
+	footer := hint
 	switch {
 	case m.prompt != nil:
-		state = clean(m.prompt.label) + "\n" + m.input.View()
+		footer = clean(m.prompt.label) + "\n" + m.input.View()
 	case m.forwardMode != "":
-		label := "Listen address"
-		if m.listen != "" {
-			label = "Target address"
-		}
-		state = m.forwardMode + " forward · " + label + "\n" + m.input.View()
+		footer = m.forwardMode + " forward · " + m.input.Placeholder + "\n" + m.input.View() + "\nEsc Cancel"
+	case m.filtering:
+		footer = "Type to filter   Enter Apply   Esc Clear"
+	case m.busy:
+		footer = m.status
 	default:
-		state = clean(m.status)
+		if m.page == hostsPage {
+			footer = "Enter Connect   a Add   e Edit   D Delete   / Filter   ? Keys"
+			if len(rows) == 0 {
+				footer = "a Add   / Filter   ? Keys"
+			}
+		}
+		footer = m.hint(footer)
+		if m.status != "" {
+			footer = clean(m.status) + "\n" + footer
+		}
 	}
-	if state != "" {
-		fmt.Fprintln(&b, "\n"+state)
+	footer = ansi.Hardwrap(footer, max(1, m.width), true)
+	if detail != "" {
+		footer = ansi.Hardwrap(clean(detail), max(1, m.width), true) + "\n" + footer
 	}
-	fmt.Fprint(&b, "\n"+muted.Render(hint))
-	return b.String()
+	lines = append(lines, muted.Render(strings.Repeat("─", max(1, m.width))))
+	budget := max(1, m.height-len(lines)-lipgloss.Height(footer)-1)
+	start := max(0, m.index-budget+1)
+	if len(rows) == 0 {
+		empty := map[page]string{hostsPage: "No saved hosts. Press a to add one.", jobsPage: "No background jobs.", forwardsPage: "No active forwards."}[m.page]
+		if m.page == hostsPage && m.filter.Value() != "" {
+			empty = "No matches. Press / to change the filter."
+		}
+		lines = append(lines, ansi.Hardwrap(empty, max(1, m.width), true))
+	}
+	for i := start; i < min(len(rows), start+budget); i++ {
+		row := ansi.Truncate(clean(rows[i]), max(1, m.width-2), "…")
+		if i == m.index {
+			row = selected.Render("› " + row)
+		} else {
+			row = "  " + row
+		}
+		lines = append(lines, row)
+	}
+	body := strings.Join(lines, "\n")
+	gap := max(1, m.height-lipgloss.Height(body)-lipgloss.Height(footer))
+	return body + strings.Repeat("\n", gap+1) + footer
 }
 
 func (m *model) rows() ([]string, string, string) {
@@ -446,25 +552,31 @@ func (m *model) rows() ([]string, string, string) {
 	switch m.page {
 	case jobsPage:
 		for _, job := range m.jobs {
-			rows = append(rows, fmt.Sprintf("%s  %-10s  %s  %s", job.ID, job.State, job.Host, oneLine(job.Command)))
+			rows = append(rows, fmt.Sprintf("%-10s  %s  %s  ·  %s", job.State, job.Host, oneLine(job.Command), job.ID))
 		}
 		return rows, "↑ ↓ Select   Enter Output   r Refresh", ""
 	case forwardsPage:
 		for _, f := range m.forwards {
-			rows = append(rows, fmt.Sprintf("%s  %-7s  %s  %s  %s", f.ID, f.Mode, f.Host, f.Listen, f.Target))
+			rows = append(rows, fmt.Sprintf("%-7s  %s  %s  %s  ·  %s", f.Mode, f.Host, f.Listen, f.Target, f.ID))
 		}
 		return rows, "↑ ↓ Select   x Close   r Refresh", ""
 	default:
 		hosts := m.filtered()
 		for _, h := range hosts {
-			rows = append(rows, fmt.Sprintf("%-18s %s@%s  %s", h.Alias, h.User, h.Address(), strings.Join(h.Jump, " → ")))
+			rows = append(rows, m.hostRow(h.Alias, h.User+"@"+h.Address(), m.hostSource(h)))
 		}
 		var detail string
 		if m.detail && len(hosts) > 0 {
 			h := hosts[m.index]
-			detail = fmt.Sprintf("Remote prefixes %s   Read-only %t", strings.Join(h.RemotePathPrefixes, ", "), h.Readonly)
+			detail = fmt.Sprintf("%s · %s@%s · read-only %t", m.hostSource(h), h.User, h.Address(), h.Readonly)
+			if len(h.Jump) > 0 {
+				detail += " · via " + strings.Join(h.Jump, " → ")
+			}
+			if len(h.RemotePathPrefixes) > 0 {
+				detail += " · paths " + strings.Join(h.RemotePathPrefixes, ", ")
+			}
 		}
-		return rows, "/ Filter   Enter Connect   d Details   l Local   s SOCKS5   R Remote", detail
+		return rows, "Enter Connect   a Add   e Edit   D Delete   / Filter   d Details   l Local   s SOCKS5   R Remote", detail
 	}
 }
 
