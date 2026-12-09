@@ -438,6 +438,9 @@ var testBinary string
 var binaryErr error
 var build sync.Once
 
+// Keep the Go build's home and caches independent of each test's temporary home.
+var buildEnv = os.Environ()
+
 func TestMain(m *testing.M) {
 	temp, err := os.MkdirTemp("", "fkssh-tests-")
 	if err != nil {
@@ -457,6 +460,7 @@ func binaryPath(t *testing.T) string {
 	build.Do(func() {
 		cmd := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", testBinary, "./cmd/fkssh")
 		cmd.Dir = filepath.Join("..", "..")
+		cmd.Env = buildEnv
 		if out, err := cmd.CombinedOutput(); err != nil {
 			binaryErr = fmt.Errorf("build fixture: %w\n%s", err, out)
 		}
