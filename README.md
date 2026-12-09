@@ -33,35 +33,20 @@ powershell -NoProfile -Command "irm 'https://raw.githubusercontent.com/wsshow/fe
 
 ## 让 Agent 安装和配置
 
-把下面这段复制给能操作本机终端的 Agent。已有 OpenSSH 别名时，只需告诉它要连接的别名。
+把下面这段复制给能操作本机终端的 Agent。如果已有 SSH 主机别名，可以一并告诉它。
 
 ```text
-请帮我在当前机器安装并配置 fkssh。项目仓库是 https://github.com/wsshow/feikong-ssh 。
-先识别系统和架构，检查现有安装，按项目 README 的安装说明操作，用 fkssh version 验证。
-参考 docs/configuration.md，优先复用我的 OpenSSH 别名和现有 fkssh 配置。缺少信息时，
-请问我要连接哪台主机、是否经过跳板，以及使用私钥、ssh-agent 还是密码。
-如果我要接入 MCP，请确认客户端在本机还是另一台机器。如果还要传文件，请确认
-MCP 服务机上的收发目录和目标机上的授权目录，只把我选的目录写进配置。
-合并相关配置并保留其他主机和策略。密码、私钥口令和 Bearer token 由我在本机输入；
-聊天中只使用主机别名、配置项名称和脱敏结果。首次 SSH 指纹由我核对确认。
-最后用 fkssh hosts 和一次只读连接验证；若配置了 MCP，再从客户端验证工具连接。
-告诉我验证结果，以及下次如何启动和使用。
+请帮我安装并配置 fkssh（https://github.com/wsshow/feikong-ssh）。
+
+1. 安装：按 README 检查本机安装情况，按需安装，用 fkssh version 验证。
+2. 配置：复用现有 SSH 别名和跳板。缺少连接信息时问我，需要传文件时确认两端目录。
+3. 接入 MCP 时：按 docs/mcp.md 连接服务，并为当前 Agent 安装仓库里的 skills/fkssh-mcp 技能。
+4. 验证：用 fkssh hosts 查看别名。已接入 MCP 就用 ssh_ping 检查连通性，否则做一次只读 SSH 检查。
+
+凭据由我在本机输入，首次连接由我核对主机指纹。最后告诉我结果和下次的使用方式。
 ```
 
-### 为 Agent 安装 fkssh MCP 技能
-
-仓库提供 [fkssh-mcp 技能](skills/fkssh-mcp/SKILL.md)。将整个 `skills/fkssh-mcp/` 目录复制到客户端的技能目录，保留 `fkssh-mcp/SKILL.md` 这一层。例如，使用 Codex 的默认用户技能目录时，从本仓库根目录执行：
-
-```sh
-mkdir -p ~/.codex/skills
-cp -R skills/fkssh-mcp ~/.codex/skills/
-```
-
-让客户端加载新技能，并按 [MCP 接入说明](docs/mcp.md)连接 fkssh 服务。在 Codex 中可以这样验证，先把 `prod` 换成已配置的主机别名：
-
-```text
-使用 $fkssh-mcp，通过已连接的 fkssh MCP 检查 prod 的 SSH 连通性，告诉我结果。
-```
+技能安装步骤和验证示例见 [Agent 技能与 MCP 配合使用](docs/mcp.md#配合-agent-技能使用)。
 
 ## 首次连接
 

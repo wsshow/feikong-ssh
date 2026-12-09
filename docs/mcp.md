@@ -20,6 +20,18 @@ fkssh mcp --http 192.0.2.10:8080
 
 带跳板机的可用配置和首次连接步骤见[完整配置示例](configuration.md#通过跳板连接-prod-并用-mcp-传文件)。
 
+## 配合 Agent 技能使用
+
+fkssh MCP 提供 SSH 工具，`fkssh-mcp` 技能指导 Agent 选择工具、判断执行结果，以及区分服务机和目标机上的文件路径。使用 Claude Code、Codex、OpenCode、Pi、dsh 等 Agent 时，按当前客户端的方式加载技能和接入 MCP。
+
+1. **安装技能。** 将仓库中的整个 `skills/fkssh-mcp/` 目录复制到客户端识别的技能目录，安装后的结构为 `<技能目录>/fkssh-mcp/SKILL.md`。按客户端的方式重新加载技能。[查看技能内容](../skills/fkssh-mcp/SKILL.md)
+2. **连接 MCP。** 本机使用 stdio 时，让客户端启动 `fkssh mcp`；连接已有服务时，填写 Streamable HTTP 地址和服务要求的 Bearer token。客户端通过扩展接入 MCP 时，在扩展中完成这一步。
+3. **验证连接。** 将下面的 `prod` 换成自己的主机别名，把这句话发给 Agent：
+
+   > 使用 fkssh-mcp 技能，通过已连接的 fkssh MCP 检查 prod 的 SSH 连通性，告诉我结果。
+
+能看到 `ssh_list_hosts`、`ssh_ping` 等工具，说明客户端已发现服务；`ssh_ping` 返回 `connected: true`，说明已通过 SSH 连上目标主机。
+
 ## 工具参考
 
 | 功能 | 工具 |
