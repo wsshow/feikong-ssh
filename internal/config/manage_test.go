@@ -29,6 +29,43 @@ func TestDirectDestinations(t *testing.T) {
 	}
 }
 
+func TestHasSavedDestination(t *testing.T) {
+	dir := t.TempDir()
+	sshFile := filepath.Join(dir, "ssh.conf")
+	if err := os.WriteFile(sshFile, []byte("Host imported\n  HostName Lab.Example\n  User nist\n  Port 2222\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "fkssh.toml")
+	data := "[openssh]\nconfig_path = " + strconv.Quote(sshFile) + "\n[hosts.lab]\nhostname = '2001:db8::1'\nuser = 'nist'\n"
+	if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for target, want := range map[string]bool{
+		"nist@[2001:0db8::1]:22": true,
+		"nist@lab":               true,
+		"nist@lab.example:2222":  true,
+		"Nist@lab":               false,
+		"nist@lab:2222":          false,
+		"nist@lab.example":       false,
+		"nist@new.example":       false,
+	} {
+		if err := c.PrepareLogin(target); err != nil {
+			t.Fatal(err)
+		}
+		h, err := c.Host(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.HasSavedDestination(h); got != want {
+			t.Errorf("HasSavedDestination(%q) = %t, want %t", target, got, want)
+		}
+	}
+}
+
 func TestHostEdits(t *testing.T) {
 	for name, format := range map[string]string{
 		"section": "[hosts.'lab.one']\nhostname='a' # address\nreadonly=true\nremote_path_prefixes=['/srv']\n",

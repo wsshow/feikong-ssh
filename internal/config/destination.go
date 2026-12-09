@@ -75,3 +75,25 @@ func (c *Config) PrepareLogin(target string) error {
 	c.hosts[target] = h
 	return nil
 }
+
+// HasSavedDestination checks fkssh and OpenSSH aliases against the effective
+// destination of a direct login. Temporary user@host entries are not aliases.
+func (c *Config) HasSavedDestination(target Host) bool {
+	hostname := canonicalHostname(target.Hostname)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for alias, saved := range c.hosts {
+		if !strings.Contains(alias, "@") && saved.User == target.User && saved.Port == target.Port &&
+			canonicalHostname(saved.Hostname) == hostname {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalHostname(name string) string {
+	if addr, err := netip.ParseAddr(name); err == nil {
+		return addr.Unmap().String()
+	}
+	return strings.ToLower(name)
+}

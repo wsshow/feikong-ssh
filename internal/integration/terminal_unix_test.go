@@ -137,8 +137,18 @@ func TestDirectLoginPTY(t *testing.T) {
 	}
 	_, err = cfg.Host(target)
 	wantCode(t, err, "host_not_found")
-	cmd, _ := e.command(t, "tui")
+	cmd, _ := e.command(t, "ssh", target)
 	terminal, out := startTerminal(t, cmd)
+	out.waitFor(t, "pty-ready")
+	if strings.Contains(out.buffer.String(), "Save this host?") {
+		t.Fatal("repeat direct login prompted to save")
+	}
+	_, err = io.WriteString(terminal, "end-session")
+	check(t, err)
+	check(t, cmd.Wait())
+
+	cmd, _ = e.command(t, "tui")
+	terminal, out = startTerminal(t, cmd)
 	out.waitFor(t, "lab-saved")
 	_, err = io.WriteString(terminal, "/lab-saved\r\r")
 	check(t, err)

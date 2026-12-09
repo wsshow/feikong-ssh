@@ -139,6 +139,9 @@ func (c *client) login(ctx context.Context, host, entry string, p pool.Prompts) 
 }
 
 func (c *client) offerSaveHost(ctx context.Context, host config.Host) {
+	if c.app.Config.HasSavedDestination(host) {
+		return
+	}
 	for {
 		alias, err := readTerminal(ctx, "Save this host? Enter an alias, or press Enter to skip: ", false)
 		if err != nil {
