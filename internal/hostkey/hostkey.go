@@ -16,14 +16,19 @@ import (
 
 type Confirm func(ctx context.Context, address, fingerprint string) (bool, error)
 
-func Callback(ctx context.Context, c *config.Config, confirm Confirm, verified func(string)) ssh.HostKeyCallback {
+func Callback(ctx context.Context, c *config.Config, pin string, confirm Confirm, verified func(string)) ssh.HostKeyCallback {
 	ownFile := filepath.Join(c.Dir, "known_hosts")
 	files := []string{ownFile, filepath.Join(c.Home, ".ssh", "known_hosts")}
 	return func(address string, remote net.Addr, key ssh.PublicKey) error {
 		fingerprint := ssh.FingerprintSHA256(key)
+		if pin != "" && fingerprint != pin {
+			return policy.Fail("host_key_mismatch", "host key does not match the configured fingerprint for %s", address)
+		}
 		check := func() error { return verify(files, address, remote, key) }
 		err := check()
-		if policy.Code(err) == "host_key_unknown" && confirm != nil {
+		if policy.Code(err) == "host_key_unknown" && pin != "" {
+			err = nil
+		} else if policy.Code(err) == "host_key_unknown" && confirm != nil {
 			ok, promptErr := confirm(ctx, address, fingerprint)
 			if promptErr != nil {
 				return promptErr

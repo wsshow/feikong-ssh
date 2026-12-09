@@ -106,12 +106,12 @@ func TestHostKey(t *testing.T) {
 	systemFile := filepath.Join(sshDir, "known_hosts")
 	systemData := knownhosts.Line([]string{known}, signer.PublicKey()) + "\n"
 	check(t, os.WriteFile(systemFile, []byte(systemData), 0600))
-	verify := hostkey.Callback(context.Background(), c, nil, func(string) {})
+	verify := hostkey.Callback(context.Background(), c, "", nil, func(string) {})
 	check(t, verify(known, addr, signer.PublicKey()))
 	wantCode(t, verify(other, addr, signer.PublicKey()), "host_key_unknown")
 	wantCode(t, verify(known, addr, changed.PublicKey()), "host_key_mismatch")
 	count := 0
-	trust := hostkey.Callback(context.Background(), c, func(_ context.Context, address, fingerprint string) (bool, error) {
+	trust := hostkey.Callback(context.Background(), c, "", func(_ context.Context, address, fingerprint string) (bool, error) {
 		count++
 		if address != other || fingerprint != ssh.FingerprintSHA256(signer.PublicKey()) {
 			return false, fmt.Errorf("incorrect trust prompt %s %s", address, fingerprint)

@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -55,6 +56,8 @@ type Host struct {
 	Port               int      `json:"port" toml:"port"`
 	User               string   `json:"user" toml:"user"`
 	IdentityFile       string   `json:"-" toml:"identity_file"`
+	PasswordRef        string   `json:"-" toml:"password_ref,omitempty"`
+	HostKeyFingerprint string   `json:"-" toml:"host_key_fingerprint,omitempty"`
 	Jump               []string `json:"jump" toml:"jump"`
 	RemotePathPrefixes []string `json:"-" toml:"remote_path_prefixes"`
 	Readonly           bool     `json:"readonly" toml:"readonly"`
@@ -65,6 +68,8 @@ type override struct {
 	Port               *int
 	User               *string
 	IdentityFile       *string `toml:"identity_file"`
+	PasswordRef        string  `toml:"password_ref"`
+	HostKeyFingerprint string  `toml:"host_key_fingerprint"`
 	Jump               *[]string
 	RemotePathPrefixes []string `toml:"remote_path_prefixes"`
 	Readonly           bool
@@ -219,8 +224,17 @@ func (c *Config) validate() error {
 	return nil
 }
 
+func validFingerprint(pin string) bool {
+	raw, ok := strings.CutPrefix(pin, "SHA256:")
+	digest, err := base64.RawStdEncoding.Strict().DecodeString(raw)
+	return ok && err == nil && len(digest) == sha256.Size
+}
+
 func (c *Config) resolve(name string, o override) (Host, error) {
-	h := Host{Alias: name, Hostname: name, User: c.user, Port: 22, Jump: []string{},
+	if o.HostKeyFingerprint != "" && !validFingerprint(o.HostKeyFingerprint) {
+		return Host{}, fmt.Errorf("invalid SHA256 host key fingerprint for %q", name)
+	}
+	h := Host{Alias: name, Hostname: name, User: c.user, Port: 22, Jump: []string{}, PasswordRef: o.PasswordRef, HostKeyFingerprint: o.HostKeyFingerprint,
 		RemotePathPrefixes: o.RemotePathPrefixes, Readonly: c.Defaults.Readonly || o.Readonly}
 	get := func(key string) string {
 		if c.openSSH != nil {

@@ -83,6 +83,84 @@ func (c *Config) SaveConnectedHost(alias string, h Host) error {
 	})
 }
 
+type HostImport struct {
+	Host
+	Existing bool
+}
+
+// PrepareImport resolves an existing alias or validates a new literal destination offline.
+func (c *Config) PrepareImport(alias, target, pin string) (HostImport, error) {
+	if !validAlias(alias) || Reserved(alias) {
+		return HostImport{}, policy.Fail("invalid_alias", "choose a valid, non-reserved alias")
+	}
+	if pin != "" && !validFingerprint(pin) {
+		return HostImport{}, fmt.Errorf("expected a SHA256 host key fingerprint")
+	}
+	old, lookupErr := c.Host(alias)
+	if target == "" {
+		if lookupErr != nil {
+			return HostImport{}, lookupErr
+		}
+		if pin != "" {
+			if old.HostKeyFingerprint != "" && pin != old.HostKeyFingerprint {
+				return HostImport{}, fmt.Errorf("fingerprint conflicts with the pin for %q", alias)
+			}
+			old.HostKeyFingerprint = pin
+		}
+		return HostImport{Host: old, Existing: true}, nil
+	}
+	if lookupErr == nil {
+		return HostImport{}, policy.Fail("alias_exists", "alias %q already exists; enter just the alias to set its password", alias)
+	}
+	user, hostname, port, err := destination(target)
+	if err != nil {
+		return HostImport{}, err
+	}
+	h := Host{Alias: alias, User: user, Hostname: hostname, Port: 22, HostKeyFingerprint: pin}
+	if port != nil {
+		h.Port = *port
+	}
+	return HostImport{Host: h}, nil
+}
+
+// ImportHosts publishes the batch with one config replacement. Updating auth for an
+// existing alias leaves its connection settings and restrictions intact.
+func (c *Config) ImportHosts(hosts []HostImport) error {
+	return c.editHosts(func(doc *tomledit.Document) error {
+		seen := make(map[string]bool)
+		for _, h := range hosts {
+			old, exists := c.hosts[h.Alias]
+			if !validAlias(h.Alias) || Reserved(h.Alias) || seen[h.Alias] || exists != h.Existing {
+				return fmt.Errorf("duplicate, invalid or changed alias %q", h.Alias)
+			}
+			seen[h.Alias] = true
+			type field struct{ name, value string }
+			var fields []field
+			if !h.Existing {
+				fields = append(fields,
+					field{"hostname", strconv.Quote(strings.ReplaceAll(h.Hostname, "%", "%%"))},
+					field{"user", strconv.Quote(h.User)}, field{"port", strconv.Itoa(h.Port)})
+			}
+			if h.HostKeyFingerprint != old.HostKeyFingerprint {
+				fields = append(fields, field{"host_key_fingerprint", strconv.Quote(h.HostKeyFingerprint)})
+			}
+			if h.PasswordRef != old.PasswordRef {
+				fields = append(fields, field{"password_ref", strconv.Quote(h.PasswordRef)})
+			}
+			for _, f := range fields {
+				v, err := parser.ParseValue(f.value)
+				if err != nil {
+					return err
+				}
+				if err = setHostField(doc, h.Alias, f.name, v); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 func (c *Config) editHost(alias string, edit bool, change func(*tomledit.Document, Host) error) error {
 	if !validAlias(alias) || Reserved(alias) {
 		return policy.Fail("invalid_alias", "choose a valid, non-reserved alias")

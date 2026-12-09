@@ -57,6 +57,7 @@ type model struct {
 	filter        textinput.Model
 	filtering     bool
 	form          *hostForm
+	batch         *batchForm
 	deleting      string
 	help          bool
 	detail        bool
@@ -113,6 +114,7 @@ func Run(ctx context.Context, a *core.App, in, out *os.File) (string, *pool.Leas
 		},
 	}
 	final, err := p.Run()
+	defer m.closeBatch()
 	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -182,6 +184,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = v.Width, v.Height
 		m.filter.Width = max(1, m.width-12)
 		m.input.Width = max(1, m.width-4)
+		if m.batch != nil {
+			m.resizeBatch()
+		}
 		if m.form != nil {
 			for i := range m.form.fields {
 				m.form.fields[i].Width = m.fieldWidth()
@@ -215,6 +220,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		if v.String() == "ctrl+c" {
 			return m, tea.Quit
+		}
+		if m.batch != nil {
+			return m, m.batchInput(v)
 		}
 		if m.form != nil {
 			return m, m.formInput(v)
@@ -269,6 +277,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	default:
 		var cmd tea.Cmd
 		switch {
+		case m.batch != nil:
+			return m, m.batchInput(msg)
 		case m.form != nil:
 			return m, m.formInput(msg)
 		case m.prompt != nil || m.forwardMode != "":
@@ -336,6 +346,10 @@ func (m *model) key(key string) tea.Cmd {
 	switch key {
 	case "?":
 		m.help = true
+	case "b":
+		if m.page == hostsPage {
+			return m.openBatch()
+		}
 	case "a":
 		if m.page == hostsPage {
 			return m.openForm(false)
@@ -498,6 +512,9 @@ func (m *model) hint(s string) string {
 }
 
 func (m *model) View() string {
+	if m.batch != nil {
+		return m.batchView()
+	}
 	if m.form != nil {
 		return m.formView()
 	}
@@ -542,9 +559,9 @@ func (m *model) View() string {
 		footer = m.status
 	default:
 		if m.page == hostsPage {
-			footer = "Enter Connect   a Add   e Edit   D Delete   / Filter   ? Keys"
+			footer = "Enter Connect   a Add   b Batch add   e Edit   D Delete   / Filter   ? Keys"
 			if len(rows) == 0 {
-				footer = "a Add   / Filter   ? Keys"
+				footer = "a Add   b Batch add   / Filter   ? Keys"
 			}
 		}
 		footer = m.hint(footer)
@@ -609,7 +626,7 @@ func (m *model) rows() ([]string, string, string) {
 				detail += " · paths " + strings.Join(h.RemotePathPrefixes, ", ")
 			}
 		}
-		return rows, "Enter Connect   a Add   e Edit   D Delete   / Filter   d Details   l Local   s SOCKS5   R Remote", detail
+		return rows, "Enter Connect   a Add   b Batch add   e Edit   D Delete   / Filter   d Details   l Local   s SOCKS5   R Remote", detail
 	}
 }
 

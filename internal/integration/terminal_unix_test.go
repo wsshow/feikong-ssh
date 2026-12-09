@@ -316,3 +316,71 @@ func TestRememberPasswordForMCP(t *testing.T) {
 		call(t, ctx, s, "download", args, "path_denied")
 	}
 }
+
+func TestTUIOfflineBatchForMCP(t *testing.T) {
+	e := testEnv(t, "", false)
+	const password = "offline pass with spaces!"
+	var attempts atomic.Int64
+	f := newFixtureWithAuth(t, &ssh.ServerConfig{PasswordCallback: func(_ ssh.ConnMetadata, value []byte) (*ssh.Permissions, error) {
+		attempts.Add(1)
+		if string(value) != password {
+			return nil, fmt.Errorf("invalid test password")
+		}
+		return nil, nil
+	}})
+	pin := ssh.FingerprintSHA256(f.key)
+	cmd, _ := e.command(t, "tui")
+	terminal, out := startTerminal(t, cmd)
+	send := func(s string) { t.Helper(); _, err := io.WriteString(terminal, s); check(t, err) }
+	out.waitFor(t, "b Batch add")
+	send("b")
+	out.waitFor(t, "One host per line")
+	addr := f.listener.Addr().String()
+	input := fmt.Sprintf("pinned tester@%s %s\nunpinned tester@%s\nwrong tester@%s %s\nread-only", addr, pin, addr, addr, ssh.FingerprintSHA256(e.remote.key))
+	send("\x1b[200~" + input + "\x1b[201~")
+	send("\x13")
+	out.waitFor(t, "SSH password 1 / 4")
+	send(password + "\r")
+	out.waitFor(t, "SSH password 2 / 4")
+	send(password + "\r")
+	out.waitFor(t, "SSH password 3 / 4")
+	send(password + "\r")
+	out.waitFor(t, "SSH password 4 / 4")
+	send("existing-host-password\r")
+	out.waitFor(t, "Save 4 hosts with 4 passwords?")
+	send("\x13")
+	out.waitFor(t, "Saved batch · 4 hosts")
+	if strings.Contains(out.buffer.String(), password) {
+		t.Fatal("password echoed in TUI")
+	}
+	send("q")
+	check(t, cmd.Wait())
+	if attempts.Load() != 0 || f.connections.Load() != 0 {
+		t.Fatal("batch add attempted SSH login")
+	}
+	data, err := os.ReadFile(e.configFile)
+	check(t, err)
+	if strings.Contains(string(data), password) {
+		t.Fatal("config contains plaintext password")
+	}
+	cfg, err := config.Load(e.configFile)
+	check(t, err)
+	old, err := cfg.Host("read-only")
+	check(t, err)
+	if !old.Readonly || old.PasswordRef == "" || old.IdentityFile != e.keyFile {
+		t.Fatal("existing host credentials or policy not preserved")
+	}
+	s, ctx := stdio(t, e)
+	call(t, ctx, s, "ping", map[string]any{"host": "unpinned"}, "host_key_unknown")
+	call(t, ctx, s, "ping", map[string]any{"host": "wrong"}, "host_key_mismatch")
+	if attempts.Load() != 0 {
+		t.Fatal("password sent before key verification")
+	}
+	call(t, ctx, s, "ping", map[string]any{"host": "pinned"}, "")
+	known, err := os.OpenFile(filepath.Join(e.a.Config.Dir, "known_hosts"), os.O_APPEND|os.O_WRONLY, 0600)
+	check(t, err)
+	_, err = fmt.Fprintln(known, knownhosts.Line([]string{addr}, f.key))
+	check(t, err)
+	check(t, known.Close())
+	call(t, ctx, s, "ping", map[string]any{"host": "unpinned"}, "")
+}

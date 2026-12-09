@@ -2,6 +2,8 @@
 package credential
 
 import (
+	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,12 +15,14 @@ import (
 	"strings"
 
 	"feikong-ssh/internal/config"
+	"github.com/gofrs/flock"
 )
 
 const Directory = "credentials"
 
 type Account struct {
 	User, Address, Fingerprint string
+	ref                        string
 }
 
 func ForHost(h config.Host, fingerprint string) Account {
@@ -27,7 +31,7 @@ func ForHost(h config.Host, fingerprint string) Account {
 	} else {
 		h.Hostname = strings.ToLower(h.Hostname)
 	}
-	return Account{h.User, h.Address(), fingerprint}
+	return Account{h.User, h.Address(), fingerprint, h.PasswordRef}
 }
 
 func (a Account) SavePrompt() string {
@@ -35,7 +39,11 @@ func (a Account) SavePrompt() string {
 }
 
 func (a Account) id() string {
-	hash := sha256.Sum256([]byte(a.User + "\x00" + a.Address + "\x00" + a.Fingerprint))
+	binding := a.Fingerprint
+	if a.ref != "" {
+		binding = "import:" + a.ref
+	}
+	hash := sha256.Sum256([]byte(a.User + "\x00" + a.Address + "\x00" + binding))
 	return hex.EncodeToString(hash[:])
 }
 
@@ -81,6 +89,38 @@ func (a Account) Load(dataDir string) ([]byte, error) {
 		return nil, err
 	}
 	id := a.id()
+	if a.ref == "" {
+		return loadRecord(dir, id)
+	}
+	if a.Fingerprint == "" {
+		return nil, errors.New("missing verified SSH fingerprint")
+	}
+	// Serialize the first binding with other clients and interactive password updates.
+	lock := flock.New(filepath.Join(dir, id+".lock"), flock.SetPermissions(0600))
+	if err := lock.Lock(); err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	record, err := loadRecord(dir, id)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(record)
+	fp, password, ok := bytes.Cut(record, []byte{'\n'})
+	if !ok || len(password) == 0 {
+		return nil, errors.New("invalid imported SSH credential")
+	}
+	if len(fp) == 0 {
+		if err := a.writeImported(dir, password); err != nil {
+			return nil, err
+		}
+	} else if string(fp) != a.Fingerprint {
+		return nil, errors.New("saved SSH password belongs to a different host key")
+	}
+	return bytes.Clone(password), nil
+}
+
+func loadRecord(dir, id string) ([]byte, error) {
 	data, err := readPrivate(filepath.Join(dir, id))
 	if err != nil {
 		return nil, err
@@ -88,24 +128,64 @@ func (a Account) Load(dataDir string) ([]byte, error) {
 	return unseal(dir, id, data)
 }
 
+// Stage writes a fresh encrypted record. The alias gains access only when
+// its reference is published in the config. A failed import discards it.
+func Stage(dataDir string, h *config.Host, password []byte) (discard func() error, err error) {
+	h.PasswordRef = rand.Text()
+	a := ForHost(*h, h.HostKeyFingerprint)
+	dir, err := prepareDirectory(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.writeImported(dir, password); err != nil {
+		return nil, err
+	}
+	return func() error { return os.Remove(filepath.Join(dir, a.id())) }, nil
+}
+
+func (a Account) writeImported(dir string, password []byte) error {
+	record := append([]byte(a.Fingerprint+"\n"), password...)
+	defer clear(record)
+	return writeRecord(dir, a.id(), record)
+}
+
 func (a Account) Save(dataDir string, password []byte) error {
 	if len(password) == 0 || a.Fingerprint == "" {
 		return errors.New("missing SSH password or verified fingerprint")
 	}
+	dir, err := prepareDirectory(dataDir)
+	if err != nil {
+		return err
+	}
+	if a.ref == "" {
+		return writeRecord(dir, a.id(), password)
+	}
+	lock := flock.New(filepath.Join(dir, a.id()+".lock"), flock.SetPermissions(0600))
+	if err := lock.Lock(); err != nil {
+		return err
+	}
+	defer lock.Close()
+	return a.writeImported(dir, password)
+}
+
+func prepareDirectory(dataDir string) (string, error) {
 	dir := filepath.Join(dataDir, Directory)
 	if err := config.PrivateDir(dataDir); err != nil {
-		return err
+		return "", err
 	}
 	if err := checkParent(dataDir); err != nil {
-		return err
+		return "", err
 	}
 	if err := config.PrivateDir(dir); err != nil {
-		return err
+		return "", err
 	}
 	if err := checkPrivate(dir, true); err != nil {
-		return err
+		return "", err
 	}
-	id := a.id()
+	return dir, nil
+}
+
+func writeRecord(dir, id string, password []byte) error {
 	data, err := seal(dir, id, password)
 	if err != nil {
 		return err

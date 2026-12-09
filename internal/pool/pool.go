@@ -110,7 +110,7 @@ func (p *Pool) Acquire(ctx context.Context, alias string, prompts Prompts) (*Lea
 	host := chain[len(chain)-1]
 	var ids []string
 	for _, h := range chain {
-		ids = append(ids, h.Alias+"\x00"+h.User+"\x00"+h.Address()+"\x00"+h.IdentityFile)
+		ids = append(ids, h.Alias+"\x00"+h.User+"\x00"+h.Address()+"\x00"+h.IdentityFile+"\x00"+h.HostKeyFingerprint+"\x00"+h.PasswordRef)
 	}
 	key := strings.Join(ids, "\x01")
 	for {
@@ -228,7 +228,7 @@ func (p *Pool) dial(ctx context.Context, via *ssh.Client, host config.Host, prom
 	defer attempt.Close()
 	var verified sync.Once
 	cfg := &ssh.ClientConfig{User: host.User, Auth: attempt.Methods,
-		HostKeyCallback: hostkey.Callback(ctx, p.config, prompts.Confirm, func(s string) {
+		HostKeyCallback: hostkey.Callback(ctx, p.config, host.HostKeyFingerprint, prompts.Confirm, func(s string) {
 			verified.Do(func() { fp = s })
 		}),
 	}
