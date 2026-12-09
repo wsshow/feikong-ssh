@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="#一键安装">一键安装</a> ·
+  <a href="#让-agent-安装和配置">让 Agent 安装和配置</a> ·
   <a href="#首次连接">首次连接</a> ·
   <a href="#使用指南">使用指南</a> ·
   <a href="https://github.com/wsshow/feikong-ssh/releases">版本下载</a> ·
@@ -30,6 +31,23 @@ powershell -NoProfile -Command "irm 'https://raw.githubusercontent.com/wsshow/fe
 
 默认安装到用户主目录的 `.fkccs/bin`。按提示设置 `PATH` 后，运行 `fkssh version` 验证安装。再次运行安装命令即可升级。详见[安装选项](docs/installation.md#安装选项)和[终端代理](docs/installation.md#使用终端代理安装)。
 
+## 让 Agent 安装和配置
+
+把下面这段复制给能操作本机终端的 Agent。已有 OpenSSH 别名时，只需告诉它要连接的别名。
+
+```text
+请帮我在当前机器安装并配置 fkssh。项目仓库是 https://github.com/wsshow/feikong-ssh 。
+先识别系统和架构，检查现有安装，按项目 README 的安装说明操作，用 fkssh version 验证。
+参考 docs/configuration.md，优先复用我的 OpenSSH 别名和现有 fkssh 配置。缺少信息时，
+请问我要连接哪台主机、是否经过跳板，以及使用私钥、ssh-agent 还是密码。
+如果我要接入 MCP，请确认客户端在本机还是另一台机器。如果还要传文件，请确认
+MCP 服务机上的收发目录和目标机上的授权目录，只把我选的目录写进配置。
+合并相关配置并保留其他主机和策略。密码、私钥口令和 Bearer token 由我在本机输入；
+聊天中只使用主机别名、配置项名称和脱敏结果。首次 SSH 指纹由我核对确认。
+最后用 fkssh hosts 和一次只读连接验证；若配置了 MCP，再从客户端验证工具连接。
+告诉我验证结果，以及下次如何启动和使用。
+```
+
 ## 首次连接
 
 把下面的用户名和地址换成自己的服务器。
@@ -42,6 +60,6 @@ fkssh ssh deploy@prod.example.com
 
 ## 使用指南
 
-- [主机配置与认证](docs/configuration.md) · OpenSSH 配置、跳板、密钥和密码
+- [主机配置与认证](docs/configuration.md) · 通过跳板连接 prod、配置认证和 MCP 文件传输的完整示例
 - [命令行与终端界面](docs/cli.md) · 文件传输、端口转发、后台任务和 TUI 快捷键
 - [MCP 接入与工具](docs/mcp.md) · 连接 MCP 客户端、配置 HTTP 服务和查看日志

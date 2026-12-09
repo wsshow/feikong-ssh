@@ -8,15 +8,17 @@ fkssh mcp --http
 fkssh mcp --http 127.0.0.1:8080
 ```
 
-单独传入 `--http` 时，监听地址由 `[mcp].http_addr` 指定。要允许局域网客户端连接，直接在服务端启动，例如：
+单独传入 `--http` 时使用配置文件中的 `[mcp].http_addr`。同机客户端可连接 `http://127.0.0.1:8080/`（默认地址）。如需在受信任的局域网中提供服务，可在命令行指定监听地址。下面的 `192.0.2.10` 是文档示例地址，使用前请替换为服务机实际的网卡地址：
 
 ```sh
-fkssh mcp --http 192.168.11.133:23456
+fkssh mcp --http 192.0.2.10:8080
 ```
 
-首次监听非回环地址时，如果环境变量和 `[mcp].token` 都为空，fkssh 会生成 token 并写入当前配置文件（默认 `~/.fkssh/config.toml`）。在启动终端复制 `MCP HTTP Bearer token:` 后的值，填入客户端的 Bearer Token 字段。传输方式选 Streamable HTTP，地址填 `http://192.168.11.133:23456/`。服务重启后继续使用同一个 token。stderr 重定向到文件或管道时，启动提示只显示配置文件路径。
+首次监听非回环地址时，如果环境变量和 `[mcp].token` 都为空，fkssh 会生成 token 并写入当前配置文件（默认 `~/.fkssh/config.toml`）。在启动终端复制 `MCP HTTP Bearer token:` 后的值，填入客户端的 Bearer Token 字段。传输方式选 Streamable HTTP，地址填 `http://192.0.2.10:8080/`。服务重启后继续使用同一个 token。stderr 重定向到文件或管道时，启动提示只显示配置文件路径。
 
 若已设置 `[mcp].token_env` 指定的环境变量（默认 `FKSSH_MCP_TOKEN`），服务优先使用其值。使用自定义请求头的客户端应发送 `Authorization: Bearer <token>`。回环监听在环境变量和配置 token 都为空时免认证。stdio 的诊断输出走 stderr。
+
+带跳板机的可用配置和首次连接步骤见[完整配置示例](configuration.md#通过跳板连接-prod-并用-mcp-传文件)。
 
 ## 工具参考
 

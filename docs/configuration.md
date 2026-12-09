@@ -1,20 +1,57 @@
 # 主机配置与认证
 
-运行 `fkssh hosts` 会按需创建带注释的 `~/.fkssh/config.toml`。使用 `--config` 或 `FKSSH_CONFIG` 时，请提供现有文件。fkssh 可以只读合并 OpenSSH 的 `Host`、`HostName`、`User`、`Port`、`IdentityFile`、`Include` 和 `ProxyJump`。TOML 中明确填写的字段优先。
+## 通过跳板连接 prod 并用 MCP 传文件
+
+假设 MCP 服务机可以访问跳板机 `bastion`，跳板机可以访问内网目标机 `prod`。SSH 连接由运行 fkssh 的机器发起，两把私钥都放在这台机器上。以下域名、账号和路径均为示例。
+
+### 1. 填写配置
+
+在将要运行 fkssh 的用户账号下执行 `fkssh hosts`，首次运行会创建 `~/.fkssh/config.toml`。下面是一份完整的示例配置，其余设置使用默认值。已有配置时，把字段合并到对应的表中，每个表头只保留一份。也可以用 `fkssh --config <配置文件路径> hosts` 或环境变量 `FKSSH_CONFIG` 指定已有文件。
 
 ```toml
-[hosts.prod]
-hostname = "prod.example.com"
-user = "deploy"
-identity_file = "~/.ssh/id_ed25519"
-jump = ["bastion"]
-remote_path_prefixes = ["/home/deploy", "/srv/app"]
-
 [hosts.bastion]
-hostname = "bastion.example.com"
-user = "jump"
-identity_file = "~/.ssh/id_ed25519"
+hostname = "bastion.example.com"      # 从 MCP 服务机能访问的跳板机
+port = 22
+user = "ops"
+identity_file = "~/.ssh/bastion_key"
+
+[hosts.prod]
+hostname = "prod.internal.example"    # 从跳板机能访问的目标机
+port = 22
+user = "deploy"
+identity_file = "~/.ssh/prod_key"
+jump = ["bastion"]
+remote_path_prefixes = ["/home/deploy/uploads"]
+
+[policy]
+local_path_prefixes = ["~/.fkssh/files"]
+
+[mcp]
+http_addr = "127.0.0.1:8080"         # 同机客户端可以直接使用
+token_env = "FKSSH_MCP_TOKEN"
+token = ""
 ```
+
+- 直连时省略 `jump`；多跳按连接顺序填写，例如 `jump = ["entry", "bastion"]`，并配置对应别名。默认也会读取 `~/.ssh/config` 中的 `Host`、`HostName`、`User`、`Port`、`IdentityFile`、`Include` 和 `ProxyJump`，fkssh 配置中明确填写的字段优先。
+- 将两台主机的地址、端口、用户名和私钥路径替换成实际值。使用 ssh-agent 或密码的那一跳可省略 `identity_file`。首次交互登录可以逐跳确认指纹、输入密码，并在成功后选择保存密码供 MCP 复用。
+- `local_path_prefixes` 指定 MCP 服务机上的收发目录；`remote_path_prefixes` 指定目标机上的 SFTP 目录。设置远端前缀后，列目录、下载和上传都限于这些目录。上传还要求 `deploy` 对目录有写权限，且全局和主机的 `readonly` 均为 `false`（默认）。跳板机需允许转发到目标 SSH 端口，目标 SSH 服务需启用 SFTP 子系统。
+
+### 2. 验证 SSH 和远端目录
+
+以运行 MCP 的同一用户执行 `fkssh hosts`，应看到 `prod` 的跳板为 `bastion`。执行 `fkssh ssh prod`，核对每一跳的指纹并登录。在 **prod 的 SSH 会话**里准备目录，再退出：
+
+```sh
+mkdir -p /home/deploy/uploads
+exit
+```
+
+回到服务机执行 `fkssh ls prod:/home/deploy/uploads`。目录为空时，命令成功退出即可。
+
+### 3. 接入 MCP 并验证文件传输
+
+在服务机执行 `fkssh mcp --http`，同机客户端选择 **Streamable HTTP**，连接 `http://127.0.0.1:8080/`。若客户端在另一台机器上，将 `http_addr` 改成服务机实际的局域网地址和端口，再启动服务；客户端 URL 使用同一地址。非回环监听首次可自动生成并保存 token，认证优先级见 [MCP 接入说明](mcp.md)。
+
+在客户端调用 `ssh_ping`，参数填 `{"host":"prod"}`。成功后，按[上传和下载示例](mcp-files.md#验证上传和下载)用同一个测试文件完成往返。编辑配置后重启 MCP 服务，使新配置生效。
 
 ## 登录与主机指纹
 
@@ -28,6 +65,6 @@ identity_file = "~/.ssh/id_ed25519"
 
 ## 访问策略和审计
 
-一旦设置远端路径前缀，SFTP 读写都受此前缀限制。空前缀只允许读取。全局或主机只读模式禁止文件写入、删除、重命名和远程转发。远程删除、远程转发和非 loopback 监听需要分别在 `[policy]` 中启用。下载会保护 OpenSSH 文件、配置的私钥和 fkssh 状态文件。命令过滤检查远端命令的词和命令位置。远端账户权限仍决定远端 shell 和命令实际能访问的资源。
+一旦设置远端路径前缀，SFTP 读写都受此前缀限制。空前缀只允许读取。全局或主机只读模式禁止文件写入、删除、重命名和远程转发。SFTP 删除、SSH 远程端口转发，以及 SSH 转发的非回环监听分别受 `[policy]` 对应开关控制。下载会保护 OpenSSH 文件、配置的私钥和 fkssh 状态文件。命令过滤检查远端命令的词和命令位置。远端账户权限仍决定远端 shell 和命令实际能访问的资源。
 
 审计写入 `~/.fkssh/logs/audit.log`，后台任务输出和元数据写入 `~/.fkssh/jobs/`。清除本地状态前请先备份仍需保留的主机配置和凭据。
