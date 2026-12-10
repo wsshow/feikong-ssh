@@ -7,6 +7,7 @@ import (
 
 	"feikong-ssh/internal/config"
 	"feikong-ssh/internal/core"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -43,5 +44,17 @@ func TestDirectoryKeepsSelectionVisibleOnResize(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyEscape})
 	if !strings.Contains(m.View(), "› lab-47") {
 		t.Fatal("inspector did not return to selection")
+	}
+}
+
+func TestDirectoryDockStaysAtBottom(t *testing.T) {
+	m := model{width: 80, height: 24, app: &core.App{Config: &config.Config{}}, hosts: []config.Host{{Alias: "prod"}, {Alias: "dev"}}}
+	m.filter = textinput.New()
+	for _, query := range []string{"", "prod", "missing"} {
+		m.filter.SetValue(query)
+		lines := strings.Split(ansi.Strip(m.View()), "\n")
+		if len(lines) != 24 || !strings.Contains(lines[23], "? Keys") || !strings.Contains(lines[1], "/ 2 hosts") {
+			t.Fatalf("query %q:\n%s", query, m.View())
+		}
 	}
 }

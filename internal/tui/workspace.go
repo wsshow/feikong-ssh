@@ -33,8 +33,7 @@ func panel(heading string, lines []string, width int) string {
 }
 
 func (m *model) workspaceView() string {
-	name := []string{"Hosts", "Jobs", "Forwards"}[m.page]
-	heading := title.Render("fkssh · " + name)
+	heading := title.Render(headingText(m.page))
 	if m.deleting != "" {
 		return heading + "\n\n" + ansi.Hardwrap("Remove fkssh settings for "+clean(m.deleting)+"?", max(1, m.width), true) + "\n\n" + m.hint("y Remove   Enter / Esc Cancel")
 	}
@@ -52,42 +51,70 @@ func (m *model) workspaceView() string {
 	tabs := []string{"h Hosts", "j Jobs", "f Forwards"}
 	tabs[m.page] = activeRow.Render("[" + tabs[m.page] + "]")
 	nav := strings.Join(tabs, "   ") + "   " + muted.Render("q Quit")
-	lines := []string{clipped(heading, m.width), ansi.Hardwrap(nav, max(1, m.width), true)}
-	if m.page == hostsPage && (m.filtering || m.filter.Value() != "") {
-		lines = append(lines, m.filter.View())
+	width, height := max(1, m.width), max(1, m.height)
+	brand := sessionBar.Render(" " + headingText(m.page) + " ")
+	var lines []string
+	if ansi.StringWidth(brand)+ansi.StringWidth(nav)+4 <= width {
+		lines = append(lines, padded(brand, width-ansi.StringWidth(nav))+nav)
+	} else {
+		lines = append(lines, clipped(brand, width), clipped(nav, width))
+	}
+	hosts := m.filtered()
+	if m.page == hostsPage {
+		count := fmt.Sprintf("%d / %d hosts", len(hosts), len(m.hosts))
+		search := muted.Render("/ Filter hosts")
+		if m.filtering {
+			search = m.filter.View()
+		} else if query := m.filter.Value(); query != "" {
+			search = "Filter › " + oneLineControls(query)
+		}
+		if width >= 26 {
+			search = padded(search, width-ansi.StringWidth(count)-1) + " " + muted.Render(count)
+		}
+		lines = append(lines, clipped(search, width))
 	}
 	footer := m.workspaceFooter(hints[m.page])
-	room := m.height - lipgloss.Height(strings.Join(lines, "\n")) - lipgloss.Height(footer) - 2
-	if m.height >= 16 {
-		lines = append(lines, "")
-		room--
-	}
-	width := max(1, m.width)
+	room := max(1, height-len(lines)-lipgloss.Height(footer))
 	listWidth := width
-	hosts := m.filtered()
-	var details []string
-	split := m.page == hostsPage && len(hosts) > 0 && width >= 100 && room >= 8
-	if split {
-		sideWidth := min(44, max(32, width/3))
-		listWidth -= sideWidth + 1
-		details = m.hostDetails(hosts[m.index], sideWidth-4, false)
-		details = details[:min(len(details), max(1, room-2))]
+	var rail string
+	if m.page == hostsPage && len(hosts) > 0 && width >= 100 && room >= 8 {
+		side := min(36, width/4)
+		detail := m.hostDetails(hosts[m.index], side-4, false)
+		rail = panel("Connection details", detail[:min(len(detail), room-2)], side)
+		listWidth -= side + 1
 	}
-	content := m.listView(hosts, listWidth, room, len(details))
-	if split {
-		content = lipgloss.JoinHorizontal(lipgloss.Top, content, " ", panel("Connection details", details, width-listWidth-1))
+	content := m.listView(hosts, listWidth, room)
+	if rail != "" {
+		content = lipgloss.JoinHorizontal(lipgloss.Top, content, " ", rail)
 	}
 	lines = append(lines, content)
-	if m.height >= 16 {
-		lines = append(lines, "")
+	return docked(strings.Join(lines, "\n"), footer, width, height)
+}
+
+func headingText(p page) string { return "fkssh · " + []string{"Hosts", "Jobs", "Forwards"}[p] }
+
+// Reserve the command area before laying out the scrollable content.
+func docked(body, footer string, width, height int) string {
+	bottom := strings.Split(footer, "\n")
+	if len(bottom) >= height {
+		bottom = bottom[:height]
 	}
-	lines = append(lines, footer)
+	top := strings.Split(body, "\n")
+	room := height - len(bottom)
+	top = top[:min(len(top), room)]
+	for len(top) < room {
+		top = append(top, "")
+	}
+	lines := append(top, bottom...)
+	for i := range lines {
+		lines[i] = clipped(lines[i], width)
+	}
 	return strings.Join(lines, "\n")
 }
 
 var inlineWhitespace = strings.NewReplacer("\n", " ", "\t", " ")
 
-func (m *model) listView(hosts []config.Host, width, room, minRows int) string {
+func (m *model) listView(hosts []config.Host, width, room int) string {
 	boxed := width >= 24 && room >= 4
 	contentWidth := width
 	if boxed {
@@ -132,9 +159,7 @@ func (m *model) listView(hosts []config.Host, width, room, minRows int) string {
 	if !boxed {
 		return strings.Join(body, "\n")
 	}
-	for len(body) < minRows {
-		body = append(body, "")
-	}
+
 	caption := []string{"Host directory", "Background jobs", "Port forwards"}[m.page]
 	return panel(fmt.Sprintf("%s · %d", caption, count), body, width)
 }
@@ -170,8 +195,12 @@ func (m *model) hostDetails(h config.Host, width int, full bool) []string {
 	} else {
 		destination = clipped(destination, width)
 	}
-	lines := []string{selected.Render(clipped(h.Alias, width)), destination, ""}
-	fields := [][2]string{{"Source", m.app.Config.HostSource(h.Alias)}, {"Jump", via}, {"MCP access", access}}
+	lines := []string{selected.Render(clipped(h.Alias, width))}
+	fields := [][2]string{{"Route", via}, {"MCP access", access}}
+	if full {
+		lines = append(lines, destination, "")
+		fields = append([][2]string{{"Source", m.app.Config.HostSource(h.Alias)}}, fields...)
+	}
 	if h.IdentityFile != "" {
 		fields = append(fields, [2]string{"Identity", h.IdentityFile})
 	}
@@ -202,8 +231,11 @@ func (m *model) workspaceFooter(keys string) string {
 	}
 	if m.page == hostsPage {
 		keys = "Enter Connect   / Filter   a Add   b Batch add   d Details"
+		if m.width < 62 {
+			keys = "Enter Connect   / Filter"
+		}
 		if m.count() == 0 {
-			keys = "a Add   b Batch add   / Filter"
+			keys = "a Add   / Filter"
 		}
 	}
 	keys += "   ? Keys"

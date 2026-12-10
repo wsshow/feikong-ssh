@@ -183,7 +183,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.terminal != nil {
 			m.terminal.resize(m.paneSize())
 		}
-		m.filter.Width = max(1, m.width-12)
+		m.filter.Width = max(1, m.width-30)
 		m.input.Width = max(1, m.width-4)
 		if m.batch != nil {
 			m.resizeBatch()
@@ -428,6 +428,16 @@ func (m *model) key(key string) tea.Cmd {
 	case "r":
 		m.status = ""
 		m.refresh()
+	case "home":
+		m.index = 0
+	case "end":
+		m.index = max(0, m.count()-1)
+	case "pgup", "pgdown":
+		step := max(1, m.height-7)
+		if key == "pgup" {
+			step = -step
+		}
+		m.index = min(max(0, m.count()-1), max(0, m.index+step))
 	case "up", "k":
 		m.index = max(0, m.index-1)
 	case "down":
