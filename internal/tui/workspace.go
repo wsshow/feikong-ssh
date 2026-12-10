@@ -39,21 +39,24 @@ func (m *model) workspaceView() string {
 	}
 	hints := []string{
 		"Enter Connect   / Filter   a Add   b Batch add   e Edit   D Delete   d Details   l Local   s SOCKS5   R Remote",
-		"Enter Output   r Refresh", "x Close   r Refresh",
+		"Enter Output   r Refresh", "x Close   r Refresh", "Enter Resume   v Compare   x Disconnect",
 	}
 	if m.help {
-		keys := "h Hosts   j Jobs   f Forwards   q Quit"
+		keys := "h Hosts   w Sessions   j Jobs   f Forwards   q Quit"
 		if m.terminal != nil {
-			keys += "   t Resume shell   Ctrl+] Send Ctrl+] and resume"
+			keys += "   t Resume shell   Space Session actions   Ctrl+] Send Ctrl+] and resume"
 		}
-		return heading + "\n\n" + title.Render("Keyboard shortcuts") + "\n\n" + m.hint(keys) + "\n" + m.hint("↑ ↓ Select   "+hints[m.page]) + "\n\n" + m.hint("Press any key to return")
+		return heading + "\n\n" + title.Render("Keyboard shortcuts") + "\n\n" + m.hint(keys) + "\n" + m.hint("↑ ↓ Select   PgUp/PgDn Page   Home/End First/last   "+hints[m.page]) + "\n\n" + m.hint("Press any key to return")
 	}
-	tabs := []string{"h Hosts", "j Jobs", "f Forwards"}
+	tabs := []string{"h Hosts", "j Jobs", "f Forwards", fmt.Sprintf("w Sessions (%d)", len(m.panes))}
 	tabs[m.page] = activeRow.Render("[" + tabs[m.page] + "]")
-	nav := strings.Join(tabs, "   ") + "   " + muted.Render("q Quit")
+	nav := strings.Join([]string{tabs[0], tabs[3], tabs[1], tabs[2]}, "   ") + "   " + muted.Render("q Quit")
 	width, height := max(1, m.width), max(1, m.height)
 	brand := sessionBar.Render(" " + headingText(m.page) + " ")
 	var lines []string
+	if ansi.StringWidth(nav) > width {
+		nav = "h Hosts  w Shells  j Jobs  f Fwds"
+	}
 	if ansi.StringWidth(brand)+ansi.StringWidth(nav)+4 <= width {
 		lines = append(lines, padded(brand, width-ansi.StringWidth(nav))+nav)
 	} else {
@@ -91,7 +94,9 @@ func (m *model) workspaceView() string {
 	return docked(strings.Join(lines, "\n"), footer, width, height)
 }
 
-func headingText(p page) string { return "fkssh · " + []string{"Hosts", "Jobs", "Forwards"}[p] }
+func headingText(p page) string {
+	return "fkssh · " + []string{"Hosts", "Jobs", "Forwards", "Sessions"}[p]
+}
 
 // Reserve the command area before laying out the scrollable content.
 func docked(body, footer string, width, height int) string {
@@ -121,14 +126,14 @@ func (m *model) listView(hosts []config.Host, width, room int) string {
 		contentWidth -= 4
 		room -= 2
 	}
-	count := []int{len(hosts), len(m.jobs), len(m.forwards)}[m.page]
+	count := []int{len(hosts), len(m.jobs), len(m.forwards), len(m.panes)}[m.page]
 	var body []string
 	if m.page == hostsPage && count > 0 && room >= 2 {
 		body = append(body, muted.Render("  "+hostRow("ALIAS", "DESTINATION", "SOURCE", contentWidth-2)))
 		room--
 	}
 	if count == 0 {
-		empty := []string{"No saved hosts. Press a to add one.", "No background jobs.", "No active forwards."}[m.page]
+		empty := []string{"No saved hosts. Press a to add one.", "No background jobs.", "No active forwards.", "No open shells. Select a host and press Enter."}[m.page]
 		if m.page == hostsPage && m.filter.Value() != "" {
 			empty = "No matches. Press / to change the filter."
 		}
@@ -141,7 +146,18 @@ func (m *model) listView(hosts []config.Host, width, room int) string {
 		switch m.page {
 		case hostsPage:
 			h := hosts[i]
-			row = hostRow(h.Alias, h.User+"@"+h.Address(), m.hostSource(h), contentWidth-2)
+			alias := h.Alias
+			if m.findPane(alias) != nil {
+				alias = "● " + alias
+			}
+			row = hostRow(alias, h.User+"@"+h.Address(), m.hostSource(h), contentWidth-2)
+		case sessionsPage:
+			p := m.panes[i]
+			state := "Open"
+			if p == m.terminal {
+				state = "Current"
+			}
+			row = fmt.Sprintf("%-9s  %s", state, p.host)
 		case jobsPage:
 			j := m.jobs[i]
 			row = fmt.Sprintf("%-10s  %s  %s  ·  %s", j.State, j.Host, oneLine(j.Command), j.ID)
@@ -160,7 +176,7 @@ func (m *model) listView(hosts []config.Host, width, room int) string {
 		return strings.Join(body, "\n")
 	}
 
-	caption := []string{"Host directory", "Background jobs", "Port forwards"}[m.page]
+	caption := []string{"Host directory", "Background jobs", "Port forwards", "Open SSH sessions"}[m.page]
 	return panel(fmt.Sprintf("%s · %d", caption, count), body, width)
 }
 
@@ -223,7 +239,7 @@ func (m *model) workspaceFooter(keys string) string {
 	case m.prompt != nil:
 		return ansi.Hardwrap(clean(m.prompt.label), max(1, m.width), true) + "\n" + m.input.View()
 	case m.forwardMode != "":
-		return m.forwardMode + " forward\n" + m.input.View() + "\n" + m.hint("Esc Cancel")
+		return m.forwardMode + " forward · " + oneLineControls(m.forwardHost) + "\n" + m.input.View() + "\n" + m.hint("Esc Cancel")
 	case m.filtering:
 		return m.hint("Type to filter   Enter Apply   Esc Clear")
 	case m.busy:
@@ -240,7 +256,7 @@ func (m *model) workspaceFooter(keys string) string {
 	}
 	keys += "   ? Keys"
 	if m.terminal != nil {
-		keys = "t Resume " + m.terminal.host + "   " + keys
+		keys = "t Resume " + oneLineControls(m.terminal.host) + "   Space Actions   " + keys
 	}
 	footer := m.hint(keys)
 	if m.status != "" {

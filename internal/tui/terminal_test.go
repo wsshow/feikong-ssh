@@ -39,13 +39,13 @@ func TestPaneKeepsRemoteAltScreenInsideFrame(t *testing.T) {
 	p := &terminalPane{host: "lab", screen: cvt.NewEmulator(40, 4)}
 	defer p.screen.Close()
 	_, _ = p.screen.WriteString("main screen\x1b[?1049h\x1b[2J\x1b[3;5H编辑器\x1b[?25l")
-	view := p.view(40, 5)
+	view := p.render(40, 5, true, "SSH")
 	lines := strings.Split(ansi.Strip(view), "\n")
 	if len(lines) != 5 || !strings.HasPrefix(lines[2], "    编辑器") || !strings.Contains(lines[4], "Workspace") || strings.Contains(view, "main screen") || strings.Contains(view, "\x1b[?1049h") {
 		t.Fatalf("unexpected alternate screen: %q", view)
 	}
 	_, _ = p.screen.WriteString("\x1b[?1049l")
-	if view := p.view(40, 5); !strings.Contains(view, "main screen") || strings.Contains(view, "编辑器") {
+	if view := p.render(40, 5, true, "SSH"); !strings.Contains(view, "main screen") || strings.Contains(view, "编辑器") {
 		t.Fatalf("primary screen not restored: %q", view)
 	}
 }
@@ -53,16 +53,68 @@ func TestPaneKeepsRemoteAltScreenInsideFrame(t *testing.T) {
 func TestPaneHistoryWhileOutputContinues(t *testing.T) {
 	p := &terminalPane{screen: cvt.NewEmulator(40, 3)}
 	defer p.screen.Close()
-	m := model{terminal: p, attached: true}
+	m := model{terminal: p, panes: []*terminalPane{p}, attached: true}
 	write := func(s string) { m.Update(terminalOutput{p, []byte(s)}) }
 	write("first\r\nsecond\r\nthird\r\nfourth\r\nfifth")
 	p.key(tea.KeyMsg{Type: tea.KeyCtrlPgUp})
 	write("\r\nsixth")
-	if got := ansi.Strip(p.view(40, 4)); !strings.HasPrefix(got, "first") || strings.Contains(got, "sixth") || !strings.Contains(got, "Esc Live") {
+	if got := ansi.Strip(p.render(40, 4, true, "SSH")); !strings.HasPrefix(got, "first") || strings.Contains(got, "sixth") || !strings.Contains(got, "Esc Live") {
 		t.Fatalf("history moved: %q", got)
 	}
 	p.key(tea.KeyMsg{Type: tea.KeyEsc})
-	if got := p.view(40, 4); !strings.Contains(got, "sixth") || !strings.Contains(got, "Workspace") {
+	if got := p.render(40, 4, true, "SSH"); !strings.Contains(got, "sixth") || !strings.Contains(got, "Workspace") {
 		t.Fatalf("did not resume live view: %q", got)
+	}
+}
+
+func TestSessionFocusAcrossResizeAndDisconnect(t *testing.T) {
+	m := model{width: 121, height: 18}
+	for _, host := range []string{"first", "second", "third"} {
+		p := &terminalPane{host: host, screen: cvt.NewEmulator(121, 17), sizes: make(chan paneSize, 1)}
+		defer p.screen.Close()
+		m.Update(p)
+	}
+	first, second, third := m.panes[0], m.panes[1], m.panes[2]
+	m.Update(terminalOutput{first, []byte("background-only")})
+	m.Update(terminalOutput{second, []byte("other-output")})
+	m.key("w")
+	m.key("v")
+	if m.pair != [2]*terminalPane{third, first} || first.screen.Width() != 60 {
+		t.Fatal("unexpected split")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlCloseBracket})
+	m.key(" ")
+	if !strings.Contains(m.View(), "Session actions · third") {
+		t.Fatal("missing local menu")
+	}
+	m.actionKey(tea.KeyMsg{Type: tea.KeyTab})
+	if m.terminal != first || m.pair[0] != third {
+		t.Fatal("switch changed pane positions")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 36, Height: 12})
+	if v := m.View(); strings.Contains(v, "third") || !strings.Contains(v, "background-only") || first.screen.Width() != 36 {
+		t.Fatalf("wrong narrow view: %q", v)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 121, Height: 18})
+	m.actionKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("z")})
+	if !m.zoom || first.screen.Width() != 121 {
+		t.Fatal("zoom did not expand focus")
+	}
+	m.actionKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("z")})
+	if m.zoom || first.screen.Width() != 60 {
+		t.Fatal("split did not restore")
+	}
+	m.pendingHost, m.busy = "missing", true
+	m.Update(sessionEnded{host: "missing", err: io.EOF})
+	if m.terminal != first || !m.attached || m.busy {
+		t.Fatal("failed connection affected live shell")
+	}
+	m.Update(sessionEnded{host: third.host})
+	if !m.attached || m.terminal != first || m.splitVisible() {
+		t.Fatal("lost focus after background exit")
+	}
+	m.Update(sessionEnded{host: first.host})
+	if m.attached || m.terminal != second || len(m.panes) != 1 {
+		t.Fatal("input moved to another host after disconnect")
 	}
 }

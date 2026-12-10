@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,8 @@ const (
 	hostsPage page = iota
 	jobsPage
 	forwardsPage
+	sessionsPage
+	pageCount
 )
 
 type prompt struct {
@@ -48,6 +51,7 @@ type model struct {
 	jobs          []job.Meta
 	forwards      []forward.Info
 	index         int
+	positions     [pageCount]int
 	filter        textinput.Model
 	filtering     bool
 	form          *hostForm
@@ -63,13 +67,21 @@ type model struct {
 	prompts       pool.Prompts
 	ask           func(context.Context, string, bool) (string, error)
 	forwardMode   string
+	forwardHost   string
 	listen        string
 	output        *viewport.Model
 	send          func(tea.Msg)
 	sessions      sync.WaitGroup
 	terminal      *terminalPane
+	panes         []*terminalPane
+	pendingHost   string
+	pair          [2]*terminalPane
+	zoom          bool
+	actions       bool
+	history       *historySearch
 	attached      bool
 	confirmQuit   bool
+	confirmClose  *terminalPane
 }
 
 func Run(ctx context.Context, a *core.App, in, out *os.File) error {
@@ -159,15 +171,24 @@ func (m *model) count() int {
 		return len(m.jobs)
 	case forwardsPage:
 		return len(m.forwards)
+	case sessionsPage:
+		return len(m.panes)
 	default:
 		return len(m.filtered())
 	}
 }
 
+func (m *model) promptWidth() int {
+	if m.actions {
+		return max(1, min(m.width, 66)-7)
+	}
+	return max(1, m.width-4)
+}
+
 func (m *model) setInput(label string, secret bool) tea.Cmd {
 	m.input = textinput.New()
 	m.input.Prompt = "› "
-	m.input.Width = max(1, m.width-4)
+	m.input.Width = m.promptWidth()
 	m.input.Placeholder = label
 	m.input.CharLimit = 4096
 	if secret {
@@ -180,11 +201,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = v.Width, v.Height
-		if m.terminal != nil {
-			m.terminal.resize(m.paneSize())
+		m.resizePanes()
+		if m.history != nil {
+			m.history.query.Width = m.promptWidth()
 		}
 		m.filter.Width = max(1, m.width-30)
-		m.input.Width = max(1, m.width-4)
+		m.input.Width = m.promptWidth()
 		if m.batch != nil {
 			m.resizeBatch()
 		}
@@ -204,23 +226,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.prompt = &v
 		return m, m.setInput("", v.secret)
 	case *terminalPane:
-		m.terminal, m.attached, m.busy, m.status = v, true, false, ""
-		v.resize(m.paneSize())
+		m.panes = append(m.panes, v)
+		m.pendingHost, m.busy, m.status = "", false, ""
+		m.resume(v)
 		return m, nil
 	case terminalOutput:
-		if m.terminal == v.pane {
+		if slices.Contains(m.panes, v.pane) {
 			v.pane.applyOutput(v.data)
 		}
 		return m, nil
 	case sessionEnded:
-		if m.terminal == nil {
-			m.busy, m.prompt = false, nil
-		}
-		m.terminal, m.attached, m.confirmQuit = nil, false, false
-		m.status = "Session ended · " + v.host
-		if v.err != nil {
-			m.status = v.host + " · " + v.err.Error()
-		}
+		m.endSession(v)
 		return m, nil
 	case forwardResult:
 		m.busy, m.prompt = false, nil
@@ -228,16 +244,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = v.err.Error()
 		} else {
 			m.status = "Listening on " + v.info.Listen
-			m.page, m.index = forwardsPage, 0
-			m.refresh()
+			if !m.actions {
+				m.switchPage(forwardsPage)
+			}
 		}
 		return m, nil
 	case tea.KeyMsg:
-		if m.attached {
-			if v.String() == "ctrl+]" {
-				m.attached = false
-			} else {
-				m.terminal.key(v)
+		if p := m.confirmClose; p != nil {
+			m.confirmClose = nil
+			if v.String() == "y" || v.String() == "Y" {
+				p.cancel(errors.New("Disconnected locally"))
 			}
 			return m, nil
 		}
@@ -245,6 +261,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.confirmQuit = false
 			if v.String() == "y" || v.String() == "Y" {
 				return m, tea.Quit
+			}
+			return m, nil
+		}
+		if m.attached {
+			if v.String() == "ctrl+]" {
+				m.attached = false
+			} else {
+				m.terminal.key(v)
 			}
 			return m, nil
 		}
@@ -283,6 +307,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.forwardMode != "" {
 			return m, m.forwardInput(v)
 		}
+		if m.actions {
+			return m, m.actionKey(v)
+		}
 		if m.output != nil {
 			if v.String() == "esc" || v.String() == "q" || (m.inspected != nil && v.String() == "d") {
 				m.inspected = nil
@@ -318,6 +345,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.formInput(msg)
 		case m.prompt != nil || m.forwardMode != "":
 			m.input, cmd = m.input.Update(msg)
+		case m.history != nil:
+			m.history.query, cmd = m.history.query.Update(msg)
 		case m.filtering:
 			m.filter, cmd = m.filter.Update(msg)
 		}
@@ -356,7 +385,7 @@ func (m *model) forwardInput(key tea.KeyMsg) tea.Cmd {
 			m.listen = value
 			return m.setInput("Target such as 127.0.0.1:8000", false)
 		}
-		host := m.filtered()[m.index].Alias
+		host := m.forwardHost
 		mode, listen, target := m.forwardMode, m.listen, value
 		if mode == forward.Dynamic {
 			listen, target = value, ""
@@ -414,17 +443,25 @@ func (m *model) key(key string) tea.Cmd {
 				m.terminal.key(tea.KeyMsg{Type: tea.KeyCtrlCloseBracket})
 			}
 		}
-	case "h", "j", "f":
-		switch key {
-		case "h":
-			m.page = hostsPage
-		case "j":
-			m.page = jobsPage
-		case "f":
-			m.page = forwardsPage
+	case "h", "j", "f", "w":
+		m.status = ""
+		m.switchPage(map[string]page{"h": hostsPage, "j": jobsPage, "f": forwardsPage, "w": sessionsPage}[key])
+	case " ":
+		if m.terminal != nil {
+			m.actions = true
+			m.status = ""
 		}
-		m.index, m.status = 0, ""
-		m.refresh()
+	case "v":
+		if m.page == sessionsPage && len(m.panes) > 1 {
+			peer := m.panes[m.index]
+			if peer == m.terminal {
+				m.status = "Select a second session to compare"
+				return nil
+			}
+			m.pair = [2]*terminalPane{m.terminal, peer}
+			m.zoom = false
+			m.resume(m.terminal)
+		}
 	case "r":
 		m.status = ""
 		m.refresh()
@@ -459,10 +496,15 @@ func (m *model) key(key string) tea.Cmd {
 		if m.page != hostsPage || m.count() == 0 {
 			return nil
 		}
-		mode := map[string]string{"l": forward.Local, "s": forward.Dynamic, "R": forward.Remote}
-		m.forwardMode, m.listen = mode[key], ""
-		return m.setInput("Listen address or port", false)
+		return m.startForward(m.filtered()[m.index].Alias, key)
+	case "tab", "z":
+		if m.pair[0] != nil {
+			m.adjustComparison(key)
+		}
 	case "x":
+		if m.page == sessionsPage && m.count() > 0 {
+			m.confirmClose = m.panes[m.index]
+		}
 		if m.page == forwardsPage && m.count() > 0 {
 			f := m.forwards[m.index]
 			start := time.Now()
@@ -479,17 +521,16 @@ func (m *model) key(key string) tea.Cmd {
 		if m.page == jobsPage {
 			m.jobOutput()
 		}
+		if m.page == sessionsPage {
+			m.resume(m.panes[m.index])
+		}
 		if m.page == hostsPage {
 			host := m.filtered()[m.index].Alias
-			if m.terminal != nil {
-				if host == m.terminal.host {
-					m.attached = true
-				} else {
-					m.status = "Exit the shell on " + m.terminal.host + " before connecting to " + host
-				}
+			if pane := m.findPane(host); pane != nil {
+				m.resume(pane)
 				return nil
 			}
-			m.busy, m.status = true, "Connecting to "+host+"…"
+			m.pendingHost, m.busy, m.status = host, true, "Connecting to "+host+"…"
 			size := m.paneSize()
 			m.sessions.Go(func() {
 				start := time.Now()
@@ -549,11 +590,17 @@ func (m *model) hint(s string) string {
 }
 
 func (m *model) View() string {
-	if m.attached {
-		return m.terminal.view(m.width, m.height)
+	if m.confirmClose != nil {
+		return title.Render("Disconnect "+oneLineControls(m.confirmClose.host)+"?") + "\n\n" + m.hint("y Disconnect   Any other key Back")
 	}
 	if m.confirmQuit {
-		return title.Render("Disconnect and quit?") + "\n\n" + clean(m.terminal.host) + " has an open shell.\n" + m.hint("y Quit   Any other key Back")
+		return title.Render("Disconnect and quit?") + "\n\n" + fmt.Sprintf("%d open SSH session(s).\n", len(m.panes)) + m.hint("y Quit   Any other key Back")
+	}
+	if m.actions {
+		return m.actionsView()
+	}
+	if m.attached {
+		return m.terminalView(true)
 	}
 	if m.batch != nil {
 		return m.batchView()

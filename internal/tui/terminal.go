@@ -23,6 +23,7 @@ func (m *model) paneSize() paneSize { return paneSize{max(1, m.width), max(1, m.
 
 type terminalPane struct {
 	host          string
+	cancel        context.CancelCauseFunc
 	screen        *cvt.Emulator
 	historyOffset int
 	sizes         chan paneSize
@@ -103,7 +104,7 @@ func (m *model) runPane(ctx context.Context, cancel context.CancelCauseFunc, hos
 	if err != nil {
 		return err
 	}
-	pane := &terminalPane{host: host, screen: cvt.NewEmulator(size.cols, size.rows), sizes: make(chan paneSize, 1), send: m.send}
+	pane := &terminalPane{host: host, cancel: cancel, screen: cvt.NewEmulator(size.cols, size.rows), sizes: make(chan paneSize, 1), send: m.send}
 	session.Stdout, session.Stderr = pane, pane
 	var workers sync.WaitGroup
 	// Keep consuming emulator replies even when the remote program stops reading.
@@ -249,10 +250,10 @@ var specialKeys = map[string]rune{
 	"insert": cvt.KeyInsert, "delete": cvt.KeyDelete, "tab": cvt.KeyTab,
 }
 
-func (p *terminalPane) view(width, height int) string {
+func (p *terminalPane) render(width, height int, focused bool, label string) string {
 	// The parent renderer hides the physical cursor. Invert the cell under
 	// the emulated cursor for this frame, preserving its glyph and colors.
-	if !p.screen.CursorHidden() && p.historyOffset == 0 {
+	if focused && !p.screen.CursorHidden() && p.historyOffset == 0 {
 		pos := p.screen.CursorPosition()
 		cell := p.screen.CellAt(pos.X, pos.Y)
 		for cell != nil && cell.Width == 0 && pos.X > 0 {
@@ -266,7 +267,10 @@ func (p *terminalPane) view(width, height int) string {
 	}
 	body := p.screen.Render()
 	hint := "Ctrl+] Workspace"
-	if width >= 72 && !p.screen.IsAltScreen() {
+	if width >= 78 {
+		hint += "   then Space Actions"
+	}
+	if width >= 105 && !p.screen.IsAltScreen() {
 		hint += "   Ctrl+PgUp History"
 	}
 	if n := min(p.historyOffset, p.screen.ScrollbackLen()); n > 0 && !p.screen.IsAltScreen() {
@@ -284,6 +288,7 @@ func (p *terminalPane) view(width, height int) string {
 	if height < 2 {
 		return body
 	}
-	bar := fmt.Sprintf(" %s   │   SSH · %s", hint, clean(p.host))
+	host := clipped(oneLineControls(p.host), max(4, width/2-5))
+	bar := fmt.Sprintf(" %s · %s   %s", label, host, hint)
 	return body + "\n" + sessionBar.Width(max(1, width)).Render(ansi.Truncate(bar, max(1, width), "…"))
 }
