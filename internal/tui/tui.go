@@ -60,7 +60,7 @@ type model struct {
 	batch         *batchForm
 	deleting      string
 	help          bool
-	detail        bool
+	inspected     *config.Host
 	width, height int
 	status        string
 	busy          bool
@@ -194,6 +194,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.output != nil {
 			m.output.Width, m.output.Height = max(1, m.width-2), max(1, m.height-6)
+			if m.inspected != nil {
+				m.output.SetContent(strings.Join(m.hostDetails(*m.inspected, m.output.Width, true), "\n"))
+			}
 		}
 		return m, nil
 	case prompt:
@@ -250,7 +253,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.forwardInput(v)
 		}
 		if m.output != nil {
-			if v.String() == "esc" || v.String() == "q" {
+			if v.String() == "esc" || v.String() == "q" || (m.inspected != nil && v.String() == "d") {
+				m.inspected = nil
 				m.output = nil
 				return m, nil
 			}
@@ -392,8 +396,12 @@ func (m *model) key(key string) tea.Cmd {
 			return m.filter.Focus()
 		}
 	case "d":
-		if m.page == hostsPage {
-			m.detail = !m.detail
+		if m.page == hostsPage && m.count() > 0 {
+			h := m.filtered()[m.index]
+			m.inspected = &h
+			v := viewport.New(max(1, m.width-2), max(1, m.height-6))
+			v.SetContent(strings.Join(m.hostDetails(h, v.Width, true), "\n"))
+			m.output = &v
 		}
 	case "l", "s", "R":
 		if m.page != hostsPage || m.count() == 0 {
@@ -519,115 +527,13 @@ func (m *model) View() string {
 		return m.formView()
 	}
 	if m.output != nil {
-		return title.Render("fkssh · Job output") + "\n\n" + m.output.View() + "\n" + m.hint("↑ ↓ Scroll   Esc Back")
-	}
-	pageName := []string{"Hosts", "Jobs", "Forwards"}[m.page]
-	header := title.Render("fkssh · " + pageName)
-	if m.deleting != "" {
-		return header + "\n\n" + ansi.Hardwrap("Remove fkssh settings for "+clean(m.deleting)+"?", max(1, m.width), true) + "\n\n" + m.hint("y Remove   Enter / Esc Cancel")
-	}
-	rows, hint, detail := m.rows()
-	if m.help {
-		return header + "\n\n" + title.Render("Keyboard shortcuts") + "\n\n" + m.hint("h Hosts   j Jobs   f Forwards   q Quit") + "\n" + m.hint("↑ ↓ Select   "+hint) + "\n\n" + m.hint("Press any key to return")
-	}
-	tabs := []string{"h Hosts", "j Jobs", "f Forwards"}
-	tabs[m.page] = selected.Render(tabs[m.page])
-	if len(rows) > 0 && m.width >= 40 {
-		header += "  " + muted.Render(fmt.Sprintf("%d / %d", m.index+1, len(rows)))
-	}
-	lines := []string{header, ansi.Wrap(strings.Join(tabs, "   ")+"   "+muted.Render("q Quit"), max(1, m.width), "")}
-	if m.height >= 16 {
-		lines = append(lines, "")
-	}
-	if m.page == hostsPage {
-		if m.filtering || m.filter.Value() != "" {
-			lines = append(lines, m.filter.View())
+		heading := "fkssh · Job output"
+		if m.inspected != nil {
+			heading = "fkssh · Connection details"
 		}
-		if len(rows) > 0 && m.width >= 45 {
-			lines = append(lines, muted.Render("  "+m.hostRow("ALIAS", "DESTINATION", "SOURCE")))
-		}
+		return title.Render(heading) + "\n\n" + m.output.View() + "\n" + m.hint("↑ ↓ Scroll   Esc Back")
 	}
-	footer := hint
-	switch {
-	case m.prompt != nil:
-		footer = clean(m.prompt.label) + "\n" + m.input.View()
-	case m.forwardMode != "":
-		footer = m.forwardMode + " forward · " + m.input.Placeholder + "\n" + m.input.View() + "\nEsc Cancel"
-	case m.filtering:
-		footer = "Type to filter   Enter Apply   Esc Clear"
-	case m.busy:
-		footer = m.status
-	default:
-		if m.page == hostsPage {
-			footer = "Enter Connect   a Add   b Batch add   e Edit   D Delete   / Filter   ? Keys"
-			if len(rows) == 0 {
-				footer = "a Add   b Batch add   / Filter   ? Keys"
-			}
-		}
-		footer = m.hint(footer)
-		if m.status != "" {
-			footer = clean(m.status) + "\n" + footer
-		}
-	}
-	footer = ansi.Hardwrap(footer, max(1, m.width), true)
-	if detail != "" {
-		footer = ansi.Hardwrap(clean(detail), max(1, m.width), true) + "\n" + footer
-	}
-	lines = append(lines, muted.Render(strings.Repeat("─", max(1, m.width))))
-	budget := max(1, m.height-len(lines)-lipgloss.Height(footer)-1)
-	start := max(0, m.index-budget+1)
-	if len(rows) == 0 {
-		empty := map[page]string{hostsPage: "No saved hosts. Press a to add one.", jobsPage: "No background jobs.", forwardsPage: "No active forwards."}[m.page]
-		if m.page == hostsPage && m.filter.Value() != "" {
-			empty = "No matches. Press / to change the filter."
-		}
-		lines = append(lines, ansi.Hardwrap(empty, max(1, m.width), true))
-	}
-	for i := start; i < min(len(rows), start+budget); i++ {
-		row := ansi.Truncate(clean(rows[i]), max(1, m.width-2), "…")
-		if i == m.index {
-			row = selected.Render("› " + row)
-		} else {
-			row = "  " + row
-		}
-		lines = append(lines, row)
-	}
-	body := strings.Join(lines, "\n")
-	gap := max(1, m.height-lipgloss.Height(body)-lipgloss.Height(footer))
-	return body + strings.Repeat("\n", gap+1) + footer
-}
-
-func (m *model) rows() ([]string, string, string) {
-	var rows []string
-	switch m.page {
-	case jobsPage:
-		for _, job := range m.jobs {
-			rows = append(rows, fmt.Sprintf("%-10s  %s  %s  ·  %s", job.State, job.Host, oneLine(job.Command), job.ID))
-		}
-		return rows, "↑ ↓ Select   Enter Output   r Refresh", ""
-	case forwardsPage:
-		for _, f := range m.forwards {
-			rows = append(rows, fmt.Sprintf("%-7s  %s  %s  %s  ·  %s", f.Mode, f.Host, f.Listen, f.Target, f.ID))
-		}
-		return rows, "↑ ↓ Select   x Close   r Refresh", ""
-	default:
-		hosts := m.filtered()
-		for _, h := range hosts {
-			rows = append(rows, m.hostRow(h.Alias, h.User+"@"+h.Address(), m.hostSource(h)))
-		}
-		var detail string
-		if m.detail && len(hosts) > 0 {
-			h := hosts[m.index]
-			detail = fmt.Sprintf("%s · %s@%s · read-only %t", m.hostSource(h), h.User, h.Address(), h.Readonly)
-			if len(h.Jump) > 0 {
-				detail += " · via " + strings.Join(h.Jump, " → ")
-			}
-			if len(h.RemotePathPrefixes) > 0 {
-				detail += " · paths " + strings.Join(h.RemotePathPrefixes, ", ")
-			}
-		}
-		return rows, "Enter Connect   a Add   b Batch add   e Edit   D Delete   / Filter   d Details   l Local   s SOCKS5   R Remote", detail
-	}
+	return m.workspaceView()
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

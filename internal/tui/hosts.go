@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -170,19 +169,4 @@ func (m *model) hostSource(h config.Host) string {
 		return "fkssh"
 	}
 	return "OpenSSH"
-}
-
-func (m *model) hostRow(alias, addr, source string) string {
-	if m.width < 45 {
-		return alias + "  " + addr
-	}
-	aliasWidth := min(24, max(12, m.width/4))
-	name := ansi.Truncate(alias, aliasWidth, "…")
-	name += strings.Repeat(" ", max(0, aliasWidth-ansi.StringWidth(name)))
-	if m.width < 65 {
-		return name + "  " + addr
-	}
-	width := min(55, m.width-aliasWidth-16)
-	dest := ansi.Truncate(addr, width, "…")
-	return fmt.Sprintf("%s  %s%s  %s", name, dest, strings.Repeat(" ", max(0, width-ansi.StringWidth(dest))), source)
 }
