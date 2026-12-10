@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,6 +23,19 @@ func (c *Config) Managed(alias string) bool {
 	defer c.mu.RUnlock()
 	_, ok := c.Overrides[alias]
 	return ok
+}
+
+// HostSource labels explicit OpenSSH entries and their fkssh overrides.
+func (c *Config) HostSource(alias string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if _, managed := c.Overrides[alias]; !managed {
+		return "OpenSSH"
+	}
+	if c.openSSH != nil && slices.Contains(c.openSSH.Aliases(), alias) {
+		return "fkssh + OpenSSH"
+	}
+	return "fkssh"
 }
 
 func (c *Config) SaveHost(alias, target, key string, edit bool) error {
@@ -85,7 +99,10 @@ func (c *Config) SaveConnectedHost(alias string, h Host) error {
 
 type HostImport struct {
 	Host
-	Existing bool
+	Existing           bool
+	IdentityOverride   *string
+	JumpOverride       []string
+	destinationChanged bool
 }
 
 // PrepareImport resolves an existing alias or validates a new literal destination offline.
@@ -93,7 +110,7 @@ func (c *Config) PrepareImport(alias, target, pin string) (HostImport, error) {
 	if !validAlias(alias) || Reserved(alias) {
 		return HostImport{}, policy.Fail("invalid_alias", "choose a valid, non-reserved alias")
 	}
-	if pin != "" && !validFingerprint(pin) {
+	if pin != "" && !ValidFingerprint(pin) {
 		return HostImport{}, fmt.Errorf("expected a SHA256 host key fingerprint")
 	}
 	old, lookupErr := c.Host(alias)
@@ -112,15 +129,22 @@ func (c *Config) PrepareImport(alias, target, pin string) (HostImport, error) {
 	if lookupErr == nil {
 		return HostImport{}, policy.Fail("alias_exists", "alias %q already exists; enter just the alias to set its password", alias)
 	}
+	entry := HostImport{Host: Host{Alias: alias, HostKeyFingerprint: pin}}
+	err := entry.SetDestination(target)
+	return entry, err
+}
+
+func (h *HostImport) SetDestination(target string) error {
 	user, hostname, port, err := destination(target)
 	if err != nil {
-		return HostImport{}, err
+		return err
 	}
-	h := Host{Alias: alias, User: user, Hostname: hostname, Port: 22, HostKeyFingerprint: pin}
+	h.User, h.Hostname, h.Port = user, hostname, 22
 	if port != nil {
 		h.Port = *port
 	}
-	return HostImport{Host: h}, nil
+	h.destinationChanged = true
+	return nil
 }
 
 // ImportHosts publishes the batch with one config replacement. Updating auth for an
@@ -136,10 +160,20 @@ func (c *Config) ImportHosts(hosts []HostImport) error {
 			seen[h.Alias] = true
 			type field struct{ name, value string }
 			var fields []field
-			if !h.Existing {
+			if !h.Existing || h.destinationChanged {
 				fields = append(fields,
 					field{"hostname", strconv.Quote(strings.ReplaceAll(h.Hostname, "%", "%%"))},
 					field{"user", strconv.Quote(h.User)}, field{"port", strconv.Itoa(h.Port)})
+			}
+			if h.IdentityOverride != nil {
+				fields = append(fields, field{"identity_file", strconv.Quote(*h.IdentityOverride)})
+			}
+			if h.JumpOverride != nil {
+				quoted := make([]string, len(h.JumpOverride))
+				for i, j := range h.JumpOverride {
+					quoted[i] = strconv.Quote(j)
+				}
+				fields = append(fields, field{"jump", "[" + strings.Join(quoted, ", ") + "]"})
 			}
 			if h.HostKeyFingerprint != old.HostKeyFingerprint {
 				fields = append(fields, field{"host_key_fingerprint", strconv.Quote(h.HostKeyFingerprint)})
@@ -221,6 +255,9 @@ func setField(doc *tomledit.Document, key parser.Key, value parser.Value) error 
 
 func (c *Config) DeleteHost(alias string) error {
 	return c.editHosts(func(doc *tomledit.Document) error {
+		if _, ok := c.hosts[alias]; !ok {
+			return policy.Fail("host_not_found", "unknown host alias %q", alias)
+		}
 		if _, ok := c.Overrides[alias]; !ok {
 			return fmt.Errorf("%s is imported; remove it from your OpenSSH config", alias)
 		}

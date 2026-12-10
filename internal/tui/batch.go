@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -88,42 +87,9 @@ func (m *model) batchInput(msg tea.Msg) tea.Cmd {
 
 func (m *model) startBatchPasswords() tea.Cmd {
 	f := m.batch
-	var hosts []config.HostImport
-	seen := map[string]bool{}
-	for i, line := range strings.Split(f.inventory.Value(), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		if len(fields) > 3 {
-			f.message = fmt.Sprintf("Line %d: enter alias, user@host[:port] and optional SHA256 fingerprint.", i+1)
-			return nil
-		}
-		var target, pin string
-		switch len(fields) {
-		case 2:
-			if strings.HasPrefix(fields[1], "SHA256:") {
-				pin = fields[1]
-			} else {
-				target = fields[1]
-			}
-		case 3:
-			target, pin = fields[1], fields[2]
-		}
-		h, err := m.app.Config.PrepareImport(fields[0], target, pin)
-		if err != nil {
-			f.message = fmt.Sprintf("Line %d: %v", i+1, err)
-			return nil
-		}
-		if seen[h.Alias] {
-			f.message = fmt.Sprintf("Line %d: duplicate alias %q", i+1, h.Alias)
-			return nil
-		}
-		seen[h.Alias] = true
-		hosts = append(hosts, h)
-	}
-	if len(hosts) == 0 {
-		f.message = "Enter at least one host."
+	hosts, err := m.app.Config.ParseInventory(strings.NewReader(f.inventory.Value()))
+	if err != nil {
+		f.message = err.Error()
 		return nil
 	}
 	f.inventory.Blur()
@@ -136,7 +102,7 @@ func (m *model) startBatchPasswords() tea.Cmd {
 func (m *model) saveBatch() tea.Cmd {
 	f := m.batch
 	start := time.Now()
-	err := importBatch(m.app.Config, f.hosts, f.passwords)
+	err := credential.ImportHosts(m.app.Config, f.hosts, f.passwords)
 	logErr := m.app.Record("tui", "import_hosts", core.Details{}, start, err, false)
 	if err != nil {
 		f.message = err.Error()
@@ -151,29 +117,6 @@ func (m *model) saveBatch() tea.Cmd {
 	}
 	m.closeBatch()
 	return nil
-}
-
-func importBatch(c *config.Config, hosts []config.HostImport, passwords [][]byte) (err error) {
-	var discard []func() error
-	defer func() {
-		if err != nil {
-			for _, remove := range discard {
-				err = errors.Join(err, remove())
-			}
-		}
-	}()
-	entries := append([]config.HostImport(nil), hosts...)
-	for i := range entries {
-		if len(passwords[i]) == 0 {
-			continue
-		}
-		remove, err := credential.Stage(c.Dir, &entries[i].Host, passwords[i])
-		if err != nil {
-			return fmt.Errorf("save credential for %s: %w", entries[i].Alias, err)
-		}
-		discard = append(discard, remove)
-	}
-	return c.ImportHosts(entries)
 }
 
 func (m *model) batchView() string {

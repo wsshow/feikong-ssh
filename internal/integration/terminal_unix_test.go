@@ -397,3 +397,18 @@ func TestTUIOfflineBatchForMCP(t *testing.T) {
 	check(t, known.Close())
 	call(t, ctx, s, "ping", map[string]any{"host": "unpinned"}, "")
 }
+
+func TestCLIAddHiddenPassword(t *testing.T) {
+	e := testEnv(t, "", false)
+	cmd, _ := e.command(t, "hosts", "add", "hidden", "user@offline.example", "--ask-password")
+	terminal, out := startTerminal(t, cmd)
+	out.waitFor(t, "SSH password for hidden:")
+	const password = "fixture-private-input"
+	_, err := io.WriteString(terminal, password+"\r")
+	check(t, err)
+	out.waitFor(t, "Saved host")
+	check(t, cmd.Wait())
+	if strings.Contains(out.buffer.String(), password) {
+		t.Fatal("host password was echoed")
+	}
+}

@@ -59,6 +59,8 @@ exit
 
 ## 密码凭据
 
+要提前为 Agent 准备凭据，可以用 `fkssh hosts add <别名> <用户@地址> --ask-password` 离线添加，或用 `fkssh hosts password set <别名>` 给已有主机设置密码。首次无人值守连接还需已核对的主机指纹或现有信任记录。[离线录入与验证](cli.md#离线添加主机供-agent-使用)
+
 在 TUI 选中主机并按 Enter，或使用 `fkssh ssh <别名>` 通过密码登录后，在保存密码提示处输入 `y`，同一本地用户的 MCP 和 CLI 即可复用该密码。按 Enter 跳过保存。密码绑定到用户名、主机地址、端口及已验证的 SSH 主机指纹。修改远端密码后，可再次通过 CLI 登录并保存新密码。
 
 密码凭据保存在 `~/.fkssh/credentials/`。Windows 使用当前用户的 DPAPI 加密；macOS 和 Linux 使用 AES-256-GCM，密钥也保存在该私有目录中，能读取整个目录的人可以解密密码。删除该目录即可清除全部已保存密码。

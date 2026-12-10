@@ -2,6 +2,42 @@
 
 以下示例使用已保存的主机别名 `prod`。主机、跳板和路径权限见[主机配置与认证](configuration.md)。
 
+## 离线添加主机供 Agent 使用
+
+在运行 fkssh MCP 的机器上，以同一本地用户和配置文件录入主机。下面的命令会提示输入 SSH 密码，输入时隐藏字符。将 `$HOST_FINGERPRINT` 替换为通过可信渠道核对的完整 `SHA256:…` 指纹。如果这台服务器已有可信的 `known_hosts` 记录，可以省略 `--fingerprint`。
+
+```sh
+fkssh hosts add prod deploy@prod.example.com:2222 --ask-password --fingerprint "$HOST_FINGERPRINT"
+fkssh hosts check prod
+```
+
+`add` 只写本机配置和加密凭据，服务器离线时也能保存。使用私钥时改用 `-i ~/.ssh/prod_key`；使用 ssh-agent 时可以省略密码和私钥选项。`--jump bastion` 指定跳板，多跳按连接顺序填写，例如 `--jump entry,bastion`。
+
+`check` 按 MCP 的方式逐跳校验主机密钥并完成 SSH 认证，不弹出提示或打开远程 shell。成功退出码为 0，失败返回非零；`--json` 在连接失败时也会输出 `connected`、`error_code` 和错误信息。全新服务器缺少信任记录时会返回 `host_key_unknown`，可以用 `hosts edit prod --fingerprint "$HOST_FINGERPRINT"` 补录已核对的指纹。**修改配置后重启已运行的 fkssh MCP 服务**，再让 Agent 调用 `ssh_ping` 检查该别名。
+
+### 查看和维护
+
+| 命令 | 用途 |
+| --- | --- |
+| `fkssh hosts` 或 `fkssh hosts list --json` | 查看已配置的别名 |
+| `fkssh hosts show prod --json` | 查看配置来源、生效的地址、私钥路径、跳板、预置指纹、只读状态和远端路径限制 |
+| `fkssh hosts edit prod -i ~/.ssh/new_key` | 只修改指定的字段。可选位置参数 `用户@主机[:端口]` 替换连接地址，省略端口时取 22。用 `--jump=` 清空跳板 |
+| `fkssh hosts password set prod` | 通过隐藏输入设置或更换 SSH 密码。脚本可以让密码管理器将单行密码通过管道交给 `--password-stdin`，`hosts add` 也支持此选项 |
+| `fkssh hosts password remove prod` | 删除当前使用的密码记录，保留主机。交互登录保存的旧式凭据由相同用户、地址、端口和指纹的别名共享。信任记录已丢失时，可传入旧的 `--fingerprint` 来定位该记录 |
+| `fkssh hosts remove prod` | 删除 fkssh 配置项。有同名 OpenSSH 条目时恢复其原有设置。需要同时撤销密码时，先执行 `hosts password remove` |
+
+### 批量导入
+
+清单与 TUI 共用格式，每行填写 `别名 用户@地址[:端口] [SHA256:指纹]`。已有主机只填别名，或在别名后附上已核对的指纹。密码与清单分开录入。
+
+```sh
+fkssh hosts import hosts.txt --dry-run
+fkssh hosts import hosts.txt
+fkssh hosts import hosts.txt --ask-password
+```
+
+先用 `--dry-run` 预览，然后从后两种方式中选一种执行。默认保留已有认证，`--ask-password` 会在终端逐台提示输入密码，留空即可保留该主机原有的认证方式。脚本也可用 `hosts import -` 从标准输入读取清单。无效地址、指纹或重复别名会使整批失败，并报告行号。
+
 ## SSH、文件和转发
 
 ```sh

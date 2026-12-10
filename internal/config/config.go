@@ -106,7 +106,12 @@ var reserved = strings.Fields("ssh exec cp ls forward hosts job mcp tui version 
 
 func Reserved(name string) bool { return slices.Contains(reserved, name) }
 
-func Load(explicit string) (*Config, error) {
+func Load(explicit string) (*Config, error) { return load(explicit, true) }
+
+// LoadPreview uses built-in defaults if the default config has yet to be created.
+func LoadPreview(explicit string) (*Config, error) { return load(explicit, false) }
+
+func load(explicit string, create bool) (*Config, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -118,7 +123,14 @@ func Load(explicit string) (*Config, error) {
 	var data []byte
 	if explicit == "" {
 		c.File = filepath.Join(c.Dir, "config.toml")
-		data, err = c.readDefault()
+		if create {
+			data, err = c.readDefault()
+		} else {
+			data, err = os.ReadFile(c.File)
+			if errors.Is(err, os.ErrNotExist) {
+				data, err = defaults, nil
+			}
+		}
 	} else {
 		c.File, err = filepath.Abs(c.Expand(explicit))
 		if err == nil {
@@ -225,14 +237,14 @@ func (c *Config) validate() error {
 	return nil
 }
 
-func validFingerprint(pin string) bool {
+func ValidFingerprint(pin string) bool {
 	raw, ok := strings.CutPrefix(pin, "SHA256:")
 	digest, err := base64.RawStdEncoding.Strict().DecodeString(raw)
 	return ok && err == nil && len(digest) == sha256.Size
 }
 
 func (c *Config) resolve(name string, o override) (Host, error) {
-	if o.HostKeyFingerprint != "" && !validFingerprint(o.HostKeyFingerprint) {
+	if o.HostKeyFingerprint != "" && !ValidFingerprint(o.HostKeyFingerprint) {
 		return Host{}, fmt.Errorf("invalid SHA256 host key fingerprint for %q", name)
 	}
 	h := Host{Alias: name, Hostname: name, User: c.user, Port: 22, Jump: []string{}, PasswordRef: o.PasswordRef, HostKeyFingerprint: o.HostKeyFingerprint,

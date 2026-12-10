@@ -17,7 +17,7 @@
 
 **feikong-ssh** 是内置 MCP 服务的跨平台 SSH 客户端。假设你平时通过跳板登录 `prod`，现在可以用 `fkssh prod` 登录，也可以让接入 MCP 的 Agent「查一下 prod 的磁盘用量」。两种方式沿用同一套跳板和认证配置，SSH 私钥和密码由运行 fkssh 的机器管理。
 
-- **沿用已有主机，也能批量添加。** fkssh 读取 `~/.ssh/config` 中的别名和 `ProxyJump`。要接手一批新服务器，可以在终端界面一次粘贴多台主机，再按别名、用户或地址筛选登录。[主机管理指南](docs/cli.md#tui-主机管理)
+- **沿用已有主机，也能批量添加。** fkssh 读取 `~/.ssh/config` 中的别名和 `ProxyJump`。用 `fkssh hosts add` 可以离线录入主机和认证，供 Agent 直接连接。多台主机可以从清单导入，也可以粘贴到终端界面。[主机管理指南](docs/cli.md#离线添加主机供-agent-使用)
 - **终端发起任务，Agent 接着查结果。** 用 `fkssh job start` 启动耗时命令后，可以关掉终端。同一本机用户下的 MCP 客户端可以按任务 ID 查询状态、读取输出或取消任务。[后台任务指南](docs/cli.md#后台任务)
 - **传文件时限定目录，事后有记录可查。** 可以为每台主机指定 SFTP 允许访问的目录，为 MCP 服务指定本地收发目录。排查传输失败时，本地审计日志会记录目标主机、路径和操作结果。[访问策略和审计](docs/configuration.md#访问策略和审计)
 
@@ -49,7 +49,7 @@ powershell -NoProfile -Command "irm 'https://raw.githubusercontent.com/wsshow/fe
 1. 安装：按 README 检查本机安装情况，按需安装，用 fkssh version 验证。
 2. 配置：复用现有 SSH 别名和跳板。缺少连接信息时问我，需要传文件时确认两端目录。
 3. 接入 MCP 时：按 docs/mcp.md 连接服务，并为当前 Agent 安装仓库里的 skills/fkssh-mcp 技能。
-4. 验证：用 fkssh hosts 查看别名。已接入 MCP 就用 ssh_ping 检查连通性，否则做一次只读 SSH 检查。
+4. 验证：用 fkssh hosts 查看别名。已接入 MCP 就用 ssh_ping 检查连通性，否则用 fkssh hosts check <别名> 验证无交互认证。
 
 凭据由我在本机输入，首次连接由我核对主机指纹。最后告诉我结果和下次的使用方式。
 ```

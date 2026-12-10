@@ -240,7 +240,7 @@ func (p *Pool) dial(ctx context.Context, via *ssh.Client, host config.Host, prom
 	if err != nil {
 		_ = raw.Close()
 		if strings.Contains(err.Error(), "unable to authenticate") || strings.Contains(err.Error(), "no supported methods remain") {
-			err = policy.Fail("auth_failed", "SSH authentication failed; configure a private key, use ssh-agent, or save a password with fkssh ssh")
+			err = policy.Fail("auth_failed", "SSH authentication failed; configure a private key, use ssh-agent, or set a password with fkssh hosts password set")
 		}
 		return nil, "", err
 	}

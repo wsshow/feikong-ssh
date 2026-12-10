@@ -65,7 +65,11 @@ func Main(ctx context.Context, version string) int {
 }
 
 func (c *client) load(cmd *cobra.Command) error {
-	cfg, err := config.Load(c.configPath)
+	load := config.Load
+	if dryRun, _ := cmd.Flags().GetBool("dry-run"); dryRun {
+		load = config.LoadPreview
+	}
+	cfg, err := load(c.configPath)
 	if err != nil {
 		return err
 	}
@@ -108,7 +112,7 @@ func (c *client) root() *cobra.Command {
 			return c.login(cmd.Context(), args[0], "cli", terminalPrompts())
 		}},
 		&cobra.Command{Use: "exec <host> -- <command> [args...]", Short: "Execute a remote command", Args: commandArgs, RunE: c.exec},
-		&cobra.Command{Use: "hosts", Short: "List configured SSH hosts", Args: cobra.NoArgs, RunE: c.hosts},
+		c.hostsCommand(),
 		&cobra.Command{Use: "ls <host>:<path>", Short: "List a remote directory", Args: cobra.ExactArgs(1), RunE: c.ls},
 		c.cpCommand(), c.forwardCommand(), c.jobCommand(), c.mcpCommand(),
 		&cobra.Command{Use: "tui", Short: "Browse hosts, jobs, and forwards in a terminal", Args: cobra.NoArgs, RunE: c.runTUI},
@@ -213,6 +217,10 @@ func (c *client) exec(cmd *cobra.Command, args []string) error {
 
 func (c *client) hosts(cmd *cobra.Command, _ []string) error {
 	start := time.Now()
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+		err := printJSON(cmd.OutOrStdout(), c.app.Config.Hosts())
+		return c.app.Record("cli", "list_hosts", core.Details{}, start, err, false)
+	}
 	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ALIAS\tHOSTNAME\tUSER\tPORT\tJUMP")
 	for _, host := range c.app.Config.Hosts() {

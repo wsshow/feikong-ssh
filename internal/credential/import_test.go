@@ -1,4 +1,4 @@
-package tui
+package credential
 
 import (
 	"os"
@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"feikong-ssh/internal/config"
-	"feikong-ssh/internal/credential"
 )
 
 func TestFailedBatchDiscardsStagedPasswords(t *testing.T) {
@@ -25,13 +24,13 @@ func TestFailedBatchDiscardsStagedPasswords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := importBatch(c, []config.HostImport{entry, entry}, [][]byte{[]byte("first"), []byte("second")}); err == nil {
+	if err := ImportHosts(c, []config.HostImport{entry, entry}, [][]byte{[]byte("first"), []byte("second")}); err == nil {
 		t.Fatal("accepted a duplicate alias")
 	}
 	if len(c.Hosts()) != 0 {
 		t.Fatal("partially published batch")
 	}
-	files, err := os.ReadDir(filepath.Join(c.Dir, credential.Directory))
+	files, err := os.ReadDir(filepath.Join(c.Dir, Directory))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +39,7 @@ func TestFailedBatchDiscardsStagedPasswords(t *testing.T) {
 			t.Fatal("left a staged credential after failure")
 		}
 	}
-	if err := importBatch(c, []config.HostImport{entry}, [][]byte{[]byte("retry")}); err != nil {
+	if err := ImportHosts(c, []config.HostImport{entry}, [][]byte{[]byte("retry")}); err != nil {
 		t.Fatal(err)
 	}
 }

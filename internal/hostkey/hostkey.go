@@ -2,6 +2,7 @@ package hostkey
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"net"
 	"os"
@@ -123,4 +124,36 @@ func trust(dir, filename, address string, key ssh.PublicKey, check func() error)
 		return err
 	}
 	return f.Sync()
+}
+
+// KnownFingerprints looks up legacy password bindings offline. Ask the same
+// known_hosts matcher used by SSH so hashed names and port patterns work too.
+func KnownFingerprints(c *config.Config, h config.Host) ([]string, error) {
+	probe, err := ssh.NewPublicKey(ed25519.PublicKey(make([]byte, ed25519.PublicKeySize)))
+	if err != nil {
+		return nil, err
+	}
+	var fingerprints []string
+	for _, file := range []string{filepath.Join(c.Dir, "known_hosts"), filepath.Join(c.Home, ".ssh", "known_hosts")} {
+		check, err := knownhosts.New(file)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		err = check(h.Address(), &net.TCPAddr{Port: h.Port}, probe)
+		var mismatch *knownhosts.KeyError
+		if !errors.As(err, &mismatch) {
+			if err != nil {
+				return nil, err
+			}
+			fingerprints = append(fingerprints, ssh.FingerprintSHA256(probe))
+			continue
+		}
+		for _, k := range mismatch.Want {
+			fingerprints = append(fingerprints, ssh.FingerprintSHA256(k.Key))
+		}
+	}
+	return fingerprints, nil
 }

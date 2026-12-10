@@ -196,3 +196,20 @@ func TestSaveConnectedHostKeepsOriginalSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestInventoryPreviewOnFreshHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("FKSSH_CONFIG", "")
+	cfg, err := LoadPreview("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.ParseInventory(strings.NewReader("lab ops@offline.example\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cfg.Dir); !os.IsNotExist(err) {
+		t.Fatal("preview created local state", err)
+	}
+}

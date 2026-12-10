@@ -192,3 +192,68 @@ func writeRecord(dir, id string, password []byte) error {
 	}
 	return config.AtomicWrite(filepath.Join(dir, id), data)
 }
+
+// ReplaceImported rotates an offline password in its current record. If no
+// explicit pin is configured, retain the key bound by the first verified use.
+func (a Account) ReplaceImported(dataDir string, password []byte) error {
+	if a.ref == "" || len(password) == 0 {
+		return errors.New("missing imported password reference or password")
+	}
+	dir, err := prepareDirectory(dataDir)
+	if err != nil {
+		return err
+	}
+	id := a.id()
+	lock := flock.New(filepath.Join(dir, id+".lock"), flock.SetPermissions(0600))
+	if err := lock.Lock(); err != nil {
+		return err
+	}
+	defer lock.Close()
+	if a.Fingerprint == "" {
+		record, err := loadRecord(dir, id)
+		defer clear(record)
+		if err == nil {
+			fp, _, ok := bytes.Cut(record, []byte{'\n'})
+			if !ok {
+				return errors.New("invalid imported SSH credential")
+			}
+			a.Fingerprint = string(fp)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return a.writeImported(dir, password)
+}
+
+// Remove forgets a single record. Keep an imported alias's reference so that
+// deleting it cannot reactivate an older fingerprint-bound login password.
+func (a Account) Remove(dataDir string) error {
+	if a.ref == "" && a.Fingerprint == "" {
+		return errors.New("missing SSH fingerprint")
+	}
+	dir := filepath.Join(dataDir, Directory)
+	if err := checkParent(dataDir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if err := checkPrivate(dir, true); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	id := a.id()
+	// A concurrent first load of an imported password may write its fingerprint.
+	lock := flock.New(filepath.Join(dir, id+".lock"), flock.SetPermissions(0600))
+	if err := lock.Lock(); err != nil {
+		return err
+	}
+	defer lock.Close()
+	err := os.Remove(filepath.Join(dir, id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}

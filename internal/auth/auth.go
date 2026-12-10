@@ -83,7 +83,7 @@ func NewAttempt(ctx context.Context, host config.Host, prompt Secret, saved func
 			}
 		}
 		if prompt == nil {
-			return "", policy.Fail("auth_failed", "no saved SSH password; log in with fkssh ssh to save one")
+			return "", policy.Fail("auth_failed", "no saved SSH password; use fkssh hosts password set to save one")
 		}
 		secret, err := prompt(ctx, host.User+"@"+host.Hostname+" password: ")
 		clear(a.EnteredPassword)
