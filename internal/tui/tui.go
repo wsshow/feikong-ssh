@@ -583,6 +583,10 @@ func (m *model) hint(s string) string {
 		if line != "" {
 			line += "   "
 		}
+		key, action, ok := strings.Cut(shortcut, " ")
+		if ok && (len(key) <= 2 || strings.ContainsAny(key, "+/") || slices.Contains([]string{"Enter", "Esc", "Tab", "Space", "Home", "PgUp"}, key)) {
+			shortcut = selected.Render(key) + " " + action
+		}
 		line += shortcut
 	}
 	lines = append(lines, line)

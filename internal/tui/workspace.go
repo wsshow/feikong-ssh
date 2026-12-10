@@ -100,6 +100,7 @@ func headingText(p page) string {
 
 // Reserve the command area before laying out the scrollable content.
 func docked(body, footer string, width, height int) string {
+	width, height = max(1, width), max(1, height)
 	bottom := strings.Split(footer, "\n")
 	if len(bottom) >= height {
 		bottom = bottom[:height]
@@ -117,6 +118,25 @@ func docked(body, footer string, width, height int) string {
 	return strings.Join(lines, "\n")
 }
 
+// Keep the focused field visible when the window is shorter than the form.
+func (m *model) sheet(heading string, lines []string, focus int, footer string) string {
+	width := max(1, min(m.width, 78))
+	room := m.height - lipgloss.Height(footer)
+	boxed := width >= 28 && room >= 5
+	available := room - 1
+	if boxed {
+		available = room - 2
+	}
+	available = max(1, available)
+	start := max(0, min(len(lines)-available, focus-available+1))
+	lines = lines[start:min(len(lines), start+available)]
+	body := title.Render(heading) + "\n" + strings.Join(lines, "\n")
+	if boxed {
+		body = panel(heading, lines, width)
+	}
+	return docked(body, footer, m.width, m.height)
+}
+
 var inlineWhitespace = strings.NewReplacer("\n", " ", "\t", " ")
 
 func (m *model) listView(hosts []config.Host, width, room int) string {
@@ -128,8 +148,19 @@ func (m *model) listView(hosts []config.Host, width, room int) string {
 	}
 	count := []int{len(hosts), len(m.jobs), len(m.forwards), len(m.panes)}[m.page]
 	var body []string
-	if m.page == hostsPage && count > 0 && room >= 2 {
-		body = append(body, muted.Render("  "+hostRow("ALIAS", "DESTINATION", "SOURCE", contentWidth-2)))
+	if count > 0 && room >= 2 {
+		var columns string
+		switch m.page {
+		case hostsPage:
+			columns = hostRow("ALIAS", "DESTINATION", "SOURCE", contentWidth-2)
+		case jobsPage:
+			columns = activityRow("HOST", "STATE", "COMMAND / ID", contentWidth-2)
+		case forwardsPage:
+			columns = activityRow("HOST", "MODE", "LISTEN → TARGET / ID", contentWidth-2)
+		case sessionsPage:
+			columns = activityRow("HOST", "SESSION", "TERMINAL", contentWidth-2)
+		}
+		body = append(body, muted.Render("  "+columns))
 		room--
 	}
 	if count == 0 {
@@ -157,13 +188,17 @@ func (m *model) listView(hosts []config.Host, width, room int) string {
 			if p == m.terminal {
 				state = "Current"
 			}
-			row = fmt.Sprintf("%-9s  %s", state, p.host)
+			row = activityRow(p.host, state, fmt.Sprintf("%d × %d", p.screen.Width(), p.screen.Height()), contentWidth-2)
 		case jobsPage:
 			j := m.jobs[i]
-			row = fmt.Sprintf("%-10s  %s  %s  ·  %s", j.State, j.Host, oneLine(j.Command), j.ID)
+			row = activityRow(j.Host, string(j.State), oneLine(j.Command)+"  ·  "+j.ID, contentWidth-2)
 		case forwardsPage:
 			f := m.forwards[i]
-			row = fmt.Sprintf("%-7s  %s  %s  %s  ·  %s", f.Mode, f.Host, f.Listen, f.Target, f.ID)
+			route := f.Listen
+			if f.Target != "" {
+				route += " → " + f.Target
+			}
+			row = activityRow(f.Host, f.Mode, route+"  ·  "+f.ID, contentWidth-2)
 		}
 		row = oneLineControls(row)
 		if i == m.index {
@@ -177,10 +212,22 @@ func (m *model) listView(hosts []config.Host, width, room int) string {
 	}
 
 	caption := []string{"Host directory", "Background jobs", "Port forwards", "Open SSH sessions"}[m.page]
-	return panel(fmt.Sprintf("%s · %d", caption, count), body, width)
+	if count > budget {
+		caption = fmt.Sprintf("%s · %d–%d of %d", caption, start+1, min(count, start+budget), count)
+	} else if m.page != hostsPage {
+		caption = fmt.Sprintf("%s · %d", caption, count)
+	}
+	return panel(caption, body, width)
 }
 
 func oneLineControls(s string) string { return inlineWhitespace.Replace(clean(s)) }
+
+func activityRow(host, state, detail string, width int) string {
+	if width < 28 {
+		return host + "  " + state + "  " + detail
+	}
+	return padded(oneLineControls(host), min(23, width/4)) + "  " + padded(state, 9) + "  " + detail
+}
 
 func hostRow(alias, addr, source string, width int) string {
 	alias, addr = oneLineControls(alias), oneLineControls(addr)
@@ -213,6 +260,9 @@ func (m *model) hostDetails(h config.Host, width int, full bool) []string {
 	}
 	lines := []string{selected.Render(clipped(h.Alias, width))}
 	fields := [][2]string{{"Route", via}, {"MCP access", access}}
+	if m.findPane(h.Alias) != nil {
+		fields = append([][2]string{{"Session", "Open"}}, fields...)
+	}
 	if full {
 		lines = append(lines, destination, "")
 		fields = append([][2]string{{"Source", m.app.Config.HostSource(h.Alias)}}, fields...)
@@ -250,8 +300,11 @@ func (m *model) workspaceFooter(keys string) string {
 		if m.width < 62 {
 			keys = "Enter Connect   / Filter"
 		}
-		if m.count() == 0 {
+		hosts := m.filtered()
+		if len(hosts) == 0 {
 			keys = "a Add   / Filter"
+		} else if m.findPane(hosts[m.index].Alias) != nil {
+			keys = strings.Replace(keys, "Enter Connect", "Enter Resume", 1)
 		}
 	}
 	keys += "   ? Keys"

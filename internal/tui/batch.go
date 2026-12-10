@@ -32,8 +32,8 @@ func (m *model) openBatch() tea.Cmd {
 }
 
 func (m *model) resizeBatch() {
-	m.batch.inventory.SetWidth(max(10, m.width-2))
-	m.batch.inventory.SetHeight(max(2, min(15, m.height-9)))
+	m.batch.inventory.SetWidth(max(1, min(m.width, 78)-4))
+	m.batch.inventory.SetHeight(max(2, min(15, m.height-11)))
 }
 
 func (m *model) closeBatch() {
@@ -121,18 +121,26 @@ func (m *model) saveBatch() tea.Cmd {
 
 func (m *model) batchView() string {
 	f := m.batch
-	lines := []string{title.Render("fkssh · Batch add hosts"), ""}
+	var lines []string
+	heading := "Batch add hosts"
+	width := max(1, min(m.width, 78)-4)
+	focus := 0
 	var hint string
 	switch {
 	case f.hosts == nil:
-		lines = append(lines, "One host per line: alias user@host[:port] [SHA256:fingerprint]", "For existing hosts, enter just the alias. Passwords follow separately.", f.inventory.View())
+		lines = strings.Split(ansi.Hardwrap("One host per line: alias user@host[:port] [SHA256:fingerprint]\nFor existing hosts, enter just the alias. Passwords follow separately.", width, true), "\n")
+		focus = len(lines)
+		lines = append(lines, strings.Split(f.inventory.View(), "\n")...)
 		hint = "Enter New line   Ctrl+S Continue   Esc Cancel"
 	case f.index < len(f.hosts):
 		h := f.hosts[f.index]
+		heading += " · Authentication"
+		focus = 2
 		lines = append(lines, fmt.Sprintf("SSH password %d / %d · %s", f.index+1, len(f.hosts), h.Alias),
 			h.User+"@"+h.Address(), m.input.View(), "Leave blank to keep existing authentication.")
 		hint = "Enter Next   Ctrl+S Review batch   Esc Cancel"
 	default:
+		heading += " · Review"
 		count := 0
 		for _, p := range f.passwords {
 			if len(p) > 0 {
@@ -142,8 +150,9 @@ func (m *model) batchView() string {
 		lines = append(lines, fmt.Sprintf("Save %d hosts with %d passwords?", len(f.hosts), count), "SSH connections will be opened only when a host is used.")
 		hint = "Ctrl+S Save batch   Esc Cancel"
 	}
+	footer := m.hint(hint)
 	if f.message != "" {
-		lines = append(lines, "Error · "+clean(f.message))
+		footer = ansi.Hardwrap("Error · "+clean(f.message), max(1, m.width), true) + "\n" + footer
 	}
-	return ansi.Hardwrap(strings.Join(lines, "\n"), max(1, m.width), true) + "\n" + m.hint(hint)
+	return m.sheet(heading, lines, focus, footer)
 }

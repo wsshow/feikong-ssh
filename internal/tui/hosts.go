@@ -26,7 +26,7 @@ type hostForm struct {
 	message string
 }
 
-func (m *model) fieldWidth() int { return max(1, min(70, m.width-5)) }
+func (m *model) fieldWidth() int { return max(1, min(69, m.width-8)) }
 
 func (m *model) openForm(edit bool) tea.Cmd {
 	f := &hostForm{editing: edit}
@@ -139,7 +139,8 @@ func (m *model) formView() string {
 	if f.editing {
 		heading = "Edit host"
 	}
-	lines := []string{title.Render("fkssh · " + heading), muted.Render(ansi.Truncate(clean(m.app.Config.File), max(1, m.width), "…")), ""}
+	lines := []string{muted.Render(clipped(oneLineControls(m.app.Config.File), max(1, min(78, m.width)-4))), ""}
+	focus := 0
 	for i, in := range f.fields {
 		label := "  " + fieldNames[i]
 		value := in.View()
@@ -148,20 +149,23 @@ func (m *model) formView() string {
 		}
 		if i == f.focus {
 			label = selected.Render("› " + fieldNames[i])
+			focus = len(lines) + 1
 		}
 		lines = append(lines, label, "  "+value)
 		if m.height >= 17 {
 			lines = append(lines, "")
 		}
 	}
-	if f.message != "" {
-		lines = append(lines, ansi.Hardwrap("Error · "+clean(f.message), max(1, m.width), true))
-	}
+
 	actions := "Tab Next field   Ctrl+S Save   Esc Cancel"
 	if f.focus == identityField {
 		actions = "Enter Save   Shift+Tab Back   Esc Cancel"
 	}
-	return strings.Join(lines, "\n") + "\n" + m.hint(actions)
+	footer := m.hint(actions)
+	if f.message != "" {
+		footer = ansi.Hardwrap("Error · "+clean(f.message), max(1, m.width), true) + "\n" + footer
+	}
+	return m.sheet(heading, lines, focus, footer)
 }
 
 func (m *model) hostSource(h config.Host) string {

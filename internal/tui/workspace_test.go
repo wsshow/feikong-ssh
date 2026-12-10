@@ -58,3 +58,15 @@ func TestDirectoryDockStaysAtBottom(t *testing.T) {
 		}
 	}
 }
+
+func TestNarrowEditorKeepsFocusedFieldAndSaveAction(t *testing.T) {
+	m := model{width: 36, height: 8, app: &core.App{Config: &config.Config{}}}
+	m.openForm(false)
+	m.formInput(tea.KeyMsg{Type: tea.KeyTab})
+	m.formInput(tea.KeyMsg{Type: tea.KeyTab})
+	m.form.fields[identityField].SetValue("identity-key")
+	frame := strings.Split(ansi.Strip(m.View()), "\n")
+	if len(frame) != 8 || !strings.Contains(strings.Join(frame, "\n"), "identity-key") || !strings.Contains(strings.Join(frame[len(frame)-2:], "\n"), "Enter Save") {
+		t.Fatalf("narrow editor lost the active field or its action: %q", frame)
+	}
+}
