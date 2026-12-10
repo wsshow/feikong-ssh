@@ -98,7 +98,7 @@ func (c *client) root() *cobra.Command {
 			if len(args) == 0 {
 				return cmd.Help()
 			}
-			return c.login(cmd.Context(), args[0], "cli", terminalPrompts())
+			return c.login(cmd.Context(), args[0], terminalPrompts())
 		},
 	}
 	root.PersistentFlags().StringVar(&c.configPath, "config", "", "TOML configuration file")
@@ -109,7 +109,7 @@ func (c *client) root() *cobra.Command {
 			return err
 		}},
 		&cobra.Command{Use: "ssh <alias|user@host[:port]>", Short: "Open an interactive SSH session", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-			return c.login(cmd.Context(), args[0], "cli", terminalPrompts())
+			return c.login(cmd.Context(), args[0], terminalPrompts())
 		}},
 		&cobra.Command{Use: "exec <host> -- <command> [args...]", Short: "Execute a remote command", Args: commandArgs, RunE: c.exec},
 		c.hostsCommand(),
@@ -127,10 +127,10 @@ func commandArgs(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func (c *client) login(ctx context.Context, host, entry string, p pool.Prompts) error {
+func (c *client) login(ctx context.Context, host string, p pool.Prompts) error {
 	start := time.Now()
 	if err := c.app.Config.PrepareLogin(host); err != nil {
-		return c.app.Record(entry, "ssh", core.Details{Host: host}, start, err, false)
+		return c.app.Record("cli", "ssh", core.Details{Host: host}, start, err, false)
 	}
 	var passwords []acceptedPassword
 	defer func() {
@@ -142,7 +142,7 @@ func (c *client) login(ctx context.Context, host, entry string, p pool.Prompts) 
 		passwords = append(passwords, acceptedPassword{account, bytes.Clone(password)})
 	}
 	onConnected := func(ctx context.Context, h config.Host) {
-		if entry == "cli" && strings.Contains(host, "@") {
+		if strings.Contains(host, "@") {
 			c.offerSaveHost(ctx, h)
 		}
 		for _, item := range passwords {
@@ -151,7 +151,7 @@ func (c *client) login(ctx context.Context, host, entry string, p pool.Prompts) 
 		}
 	}
 	code, err := shell.Interactive(ctx, c.app.Pool, p, host, os.Stdin, os.Stdout, os.Stderr, onConnected)
-	err = c.app.Record(entry, "ssh", core.Details{Host: host}, start, err, code != 0)
+	err = c.app.Record("cli", "ssh", core.Details{Host: host}, start, err, code != 0)
 	if err == nil && code != 0 {
 		return status(code)
 	}
@@ -428,14 +428,7 @@ func (c *client) mcpCommand() *cobra.Command {
 }
 
 func (c *client) runTUI(cmd *cobra.Command, _ []string) error {
-	host, lease, err := tui.Run(cmd.Context(), c.app, os.Stdin, os.Stdout)
-	if lease != nil {
-		defer lease.Release()
-	}
-	if err == nil && host != "" {
-		return c.login(cmd.Context(), host, "tui", terminalPrompts())
-	}
-	return err
+	return tui.Run(cmd.Context(), c.app, os.Stdin, os.Stdout)
 }
 
 func readTerminal(ctx context.Context, prompt string, secret bool) (string, error) {

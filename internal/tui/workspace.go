@@ -10,9 +10,10 @@ import (
 )
 
 var (
-	accent    = lipgloss.AdaptiveColor{Light: "#075985", Dark: "#7dd3fc"}
-	edge      = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#64748b", Dark: "#647d91"})
-	activeRow = lipgloss.NewStyle().Bold(true).Foreground(accent).Background(lipgloss.AdaptiveColor{Light: "#e0f2fe", Dark: "#163347"})
+	accent     = lipgloss.AdaptiveColor{Light: "#075985", Dark: "#7dd3fc"}
+	edge       = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#64748b", Dark: "#647d91"})
+	activeRow  = lipgloss.NewStyle().Bold(true).Foreground(accent).Background(lipgloss.AdaptiveColor{Light: "#e0f2fe", Dark: "#163347"})
+	sessionBar = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#e0f2fe")).Background(lipgloss.Color("#19405a"))
 )
 
 func clipped(s string, width int) string { return ansi.Truncate(s, max(1, width), "…") }
@@ -43,6 +44,9 @@ func (m *model) workspaceView() string {
 	}
 	if m.help {
 		keys := "h Hosts   j Jobs   f Forwards   q Quit"
+		if m.terminal != nil {
+			keys += "   t Resume shell   Ctrl+] Send Ctrl+] and resume"
+		}
 		return heading + "\n\n" + title.Render("Keyboard shortcuts") + "\n\n" + m.hint(keys) + "\n" + m.hint("↑ ↓ Select   "+hints[m.page]) + "\n\n" + m.hint("Press any key to return")
 	}
 	tabs := []string{"h Hosts", "j Jobs", "f Forwards"}
@@ -203,6 +207,9 @@ func (m *model) workspaceFooter(keys string) string {
 		}
 	}
 	keys += "   ? Keys"
+	if m.terminal != nil {
+		keys = "t Resume " + m.terminal.host + "   " + keys
+	}
 	footer := m.hint(keys)
 	if m.status != "" {
 		footer = ansi.Hardwrap(clean(m.status), max(1, m.width), true) + "\n" + footer

@@ -1,18 +1,17 @@
 package tui
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
 	"feikong-ssh/internal/config"
 	"feikong-ssh/internal/core"
-	"feikong-ssh/internal/credential"
 	"feikong-ssh/internal/forward"
 	"feikong-ssh/internal/job"
 	"feikong-ssh/internal/pool"
@@ -35,11 +34,6 @@ type prompt struct {
 	label    string
 	secret   bool
 	response chan string
-}
-type connected struct {
-	host  string
-	lease *pool.Lease
-	err   error
 }
 type forwardResult struct {
 	info forward.Info
@@ -71,13 +65,16 @@ type model struct {
 	forwardMode   string
 	listen        string
 	output        *viewport.Model
-	selected      string
-	lease         *pool.Lease
+	send          func(tea.Msg)
+	sessions      sync.WaitGroup
+	terminal      *terminalPane
+	attached      bool
+	confirmQuit   bool
 }
 
-func Run(ctx context.Context, a *core.App, in, out *os.File) (string, *pool.Lease, error) {
+func Run(ctx context.Context, a *core.App, in, out *os.File) error {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+
 	filter := textinput.New()
 	filter.Prompt = "Filter › "
 	filter.CharLimit = 128
@@ -86,6 +83,12 @@ func Run(ctx context.Context, a *core.App, in, out *os.File) (string, *pool.Leas
 		m.status = err.Error()
 	}
 	p := tea.NewProgram(&m, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithAltScreen())
+	m.send = p.Send
+	defer func() {
+		cancel()
+		m.sessions.Wait()
+		m.closeBatch()
+	}()
 	m.ask = func(c context.Context, label string, secret bool) (string, error) {
 		msg := prompt{label: label, secret: secret, response: make(chan string, 1)}
 		p.Send(msg)
@@ -113,16 +116,11 @@ func Run(ctx context.Context, a *core.App, in, out *os.File) (string, *pool.Leas
 			return []byte(value), err
 		},
 	}
-	final, err := p.Run()
-	defer m.closeBatch()
+	_, err := p.Run()
 	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
-		err = ctx.Err()
+		return ctx.Err()
 	}
-	result, ok := final.(*model)
-	if !ok {
-		return "", nil, err
-	}
-	return result.selected, result.lease, err
+	return err
 }
 
 func (m *model) Init() tea.Cmd { return nil }
@@ -182,6 +180,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = v.Width, v.Height
+		if m.terminal != nil {
+			m.terminal.resize(m.paneSize())
+		}
 		m.filter.Width = max(1, m.width-12)
 		m.input.Width = max(1, m.width-4)
 		if m.batch != nil {
@@ -202,14 +203,25 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case prompt:
 		m.prompt = &v
 		return m, m.setInput("", v.secret)
-	case connected:
-		m.busy, m.prompt = false, nil
-		if v.err != nil {
-			m.status = v.err.Error()
-			return m, nil
+	case *terminalPane:
+		m.terminal, m.attached, m.busy, m.status = v, true, false, ""
+		v.resize(m.paneSize())
+		return m, nil
+	case terminalOutput:
+		if m.terminal == v.pane {
+			v.pane.applyOutput(v.data)
 		}
-		m.selected, m.lease = v.host, v.lease
-		return m, tea.Quit
+		return m, nil
+	case sessionEnded:
+		if m.terminal == nil {
+			m.busy, m.prompt = false, nil
+		}
+		m.terminal, m.attached, m.confirmQuit = nil, false, false
+		m.status = "Session ended · " + v.host
+		if v.err != nil {
+			m.status = v.host + " · " + v.err.Error()
+		}
+		return m, nil
 	case forwardResult:
 		m.busy, m.prompt = false, nil
 		if v.err != nil {
@@ -221,6 +233,25 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyMsg:
+		if m.attached {
+			if v.String() == "ctrl+]" {
+				m.attached = false
+			} else {
+				m.terminal.key(v)
+			}
+			return m, nil
+		}
+		if m.confirmQuit {
+			m.confirmQuit = false
+			if v.String() == "y" || v.String() == "Y" {
+				return m, tea.Quit
+			}
+			return m, nil
+		}
+		if v.String() == "ctrl+c" && m.terminal != nil {
+			m.confirmQuit = true
+			return m, nil
+		}
 		if v.String() == "ctrl+c" {
 			return m, tea.Quit
 		}
@@ -371,7 +402,18 @@ func (m *model) key(key string) tea.Cmd {
 			m.deleting = h.Alias
 		}
 	case "q":
+		if m.terminal != nil {
+			m.confirmQuit = true
+			return nil
+		}
 		return tea.Quit
+	case "t", "ctrl+]":
+		if m.terminal != nil {
+			m.attached = true
+			if key == "ctrl+]" {
+				m.terminal.key(tea.KeyMsg{Type: tea.KeyCtrlCloseBracket})
+			}
+		}
 	case "h", "j", "f":
 		switch key {
 		case "h":
@@ -429,48 +471,25 @@ func (m *model) key(key string) tea.Cmd {
 		}
 		if m.page == hostsPage {
 			host := m.filtered()[m.index].Alias
+			if m.terminal != nil {
+				if host == m.terminal.host {
+					m.attached = true
+				} else {
+					m.status = "Exit the shell on " + m.terminal.host + " before connecting to " + host
+				}
+				return nil
+			}
 			m.busy, m.status = true, "Connecting to "+host+"…"
-			return func() tea.Msg { return m.connect(host) }
+			size := m.paneSize()
+			m.sessions.Go(func() {
+				start := time.Now()
+				err := m.connect(host, size)
+				err = m.app.Record("tui", "ssh", core.Details{Host: host}, start, err, false)
+				m.send(sessionEnded{host, err})
+			})
 		}
 	}
 	return nil
-}
-
-func (m *model) connect(host string) connected {
-	start := time.Now()
-	type accepted struct {
-		account  credential.Account
-		password []byte
-	}
-	var passwords []accepted
-	defer func() {
-		for _, item := range passwords {
-			clear(item.password)
-		}
-	}()
-	prompts := m.prompts
-	prompts.PasswordAccepted = func(account credential.Account, password []byte) {
-		passwords = append(passwords, accepted{account, bytes.Clone(password)})
-	}
-	lease, err := m.app.Pool.Acquire(m.ctx, host, prompts)
-	if err != nil {
-		err = m.app.Record("tui", "ssh", core.Details{Host: host}, start, err, false)
-		return connected{host: host, err: err}
-	}
-	for _, item := range passwords {
-		answer, err := m.ask(m.ctx, item.account.SavePrompt(), false)
-		if err != nil {
-			lease.Release()
-			return connected{host: host, err: err}
-		}
-		switch strings.ToLower(strings.TrimSpace(answer)) {
-		case "y", "yes":
-			if err := item.account.Save(m.app.Config.Dir, item.password); err != nil {
-				_, _ = m.ask(m.ctx, "Could not save SSH password: "+err.Error()+". Press Enter to continue.", false)
-			}
-		}
-	}
-	return connected{host: host, lease: lease}
 }
 
 func (m *model) jobOutput() {
@@ -520,6 +539,12 @@ func (m *model) hint(s string) string {
 }
 
 func (m *model) View() string {
+	if m.attached {
+		return m.terminal.view(m.width, m.height)
+	}
+	if m.confirmQuit {
+		return title.Render("Disconnect and quit?") + "\n\n" + clean(m.terminal.host) + " has an open shell.\n" + m.hint("y Quit   Any other key Back")
+	}
 	if m.batch != nil {
 		return m.batchView()
 	}

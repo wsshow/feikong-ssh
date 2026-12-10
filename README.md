@@ -64,7 +64,7 @@ powershell -NoProfile -Command "irm 'https://raw.githubusercontent.com/wsshow/fe
 fkssh ssh deploy@prod.example.com
 ```
 
-首次连接时，核对服务器指纹并确认。登录成功后，可以按提示输入别名（例如 `prod`）。下次运行 `fkssh prod` 即可重连，也可以运行 `fkssh tui` 在主机列表中选择。已有 OpenSSH 配置时，可先用 `fkssh hosts` 查看可用别名。
+首次连接时，核对服务器指纹并确认。登录成功后，可以按提示输入别名（例如 `prod`）。下次运行 `fkssh prod` 即可重连，也可以运行 `fkssh tui` 在主机列表中选择。TUI 内可用 Ctrl+] 暂时返回工作区管理任务和转发，再按 `t` 回到原来的 shell。已有 OpenSSH 配置时，可先用 `fkssh hosts` 查看可用别名。
 
 ## 使用指南
 
