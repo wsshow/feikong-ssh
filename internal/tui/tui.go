@@ -346,7 +346,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case m.prompt != nil || m.forwardMode != "":
 			m.input, cmd = m.input.Update(msg)
 		case m.history != nil:
-			m.history.query, cmd = m.history.query.Update(msg)
+			cmd = m.history.updateQuery(msg)
 		case m.filtering:
 			m.filter, cmd = m.filter.Update(msg)
 		}

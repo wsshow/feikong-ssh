@@ -118,3 +118,17 @@ func TestSessionFocusAcrossResizeAndDisconnect(t *testing.T) {
 		t.Fatal("input moved to another host after disconnect")
 	}
 }
+
+func TestHistorySearchRevealsWideLineMatch(t *testing.T) {
+	m := model{width: 100, height: 15}
+	p := &terminalPane{host: "lab", screen: cvt.NewEmulator(100, 14), sizes: make(chan paneSize, 1)}
+	defer p.screen.Close()
+	m.Update(p)
+	m.Update(terminalOutput{p, []byte(strings.Repeat("界", 35) + "Status=READY")})
+	m.openHistory()
+	m.history.updateQuery(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("ready"), Paste: true})
+	s := m.history
+	if len(s.matches) != 1 || !strings.Contains(clipped(s.excerpt(s.matches[0], 24), 24), "READY") {
+		t.Fatal("search hid the matching part of a long terminal line")
+	}
+}

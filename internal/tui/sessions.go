@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"feikong-ssh/internal/forward"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -137,6 +138,33 @@ func (s *historySearch) filter() {
 	s.index = 0
 }
 
+func (s *historySearch) updateQuery(msg tea.Msg) tea.Cmd {
+	old := s.query.Value()
+	var cmd tea.Cmd
+	s.query, cmd = s.query.Update(msg)
+	if s.query.Value() != old {
+		s.filter()
+	}
+	return cmd
+}
+
+// Keep the matching text visible even when the shell line is wider than the panel.
+func (s *historySearch) excerpt(match, width int) string {
+	line := oneLineControls(s.lines[match])
+	query := strings.ToLower(s.query.Value())
+	lower := strings.ToLower(line)
+	index := strings.Index(lower, query)
+	if index <= 0 || ansi.StringWidth(line) <= width {
+		return line
+	}
+	prefixRunes := utf8.RuneCountInString(lower[:index])
+	before := ansi.StringWidth(string([]rune(line)[:prefixRunes]))
+	if before+ansi.StringWidth(query) <= width {
+		return line
+	}
+	return ansi.TruncateLeft(line, max(0, before-min(8, width/4)), "…")
+}
+
 func (m *model) openHistory() tea.Cmd {
 	p := m.terminal
 	s := &historySearch{query: textinput.New()}
@@ -166,13 +194,7 @@ func (m *model) actionKey(key tea.KeyMsg) tea.Cmd {
 		case "down":
 			s.index = min(max(0, len(s.matches)-1), s.index+1)
 		default:
-			var cmd tea.Cmd
-			old := s.query.Value()
-			s.query, cmd = s.query.Update(key)
-			if old != s.query.Value() {
-				s.filter()
-			}
-			return cmd
+			return s.updateQuery(key)
 		}
 		return nil
 	}
@@ -240,7 +262,7 @@ func (m *model) actionsView() string {
 		rows := max(1, min(11, height-7))
 		start := max(0, s.index-rows+1)
 		for i := start; i < min(start+rows, len(s.matches)); i++ {
-			line := oneLineControls(s.lines[s.matches[i]])
+			line := s.excerpt(s.matches[i], contentWidth-2)
 			if i == s.index {
 				line = activeRow.Render(padded("› "+line, contentWidth))
 			} else {
